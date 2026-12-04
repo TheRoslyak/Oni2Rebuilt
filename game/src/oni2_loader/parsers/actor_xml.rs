@@ -152,6 +152,7 @@ pub struct LayoutActor {
     /// Pre-loaded weapon name from the <Inventory><WeaponString> attribute
     /// (resolved through the template chain).  Feeds PendingInventory at spawn.
     pub weapon_string: Option<String>,
+    pub item_string: Option<String>,
     /// `<Inventory><CanBePickedUp/>` — when true, this actor's
     /// dropped items survive in the world for the player to grab.
     /// `None` = use the spawned `InventoryTypeData` default.
@@ -599,6 +600,7 @@ pub fn parse_actor_xml(dir: &str, filename: &str, template_dir: &str) -> Option<
     // the runtime pickup + drop pipelines instead of falling back to
     // hardcoded defaults.
     let inventory_block = extract_component(&chain, has_components_xml, "Inventory");
+    let item_string = inventory_block.as_deref().and_then(|b| extract_xml_attr(b, "ItemString"));
     let mut weapon_string: Option<String> = None;
     let mut inventory_can_be_picked_up: Option<bool> = None;
     let mut inventory_pickup_range: Option<f32> = None;
@@ -1173,6 +1175,7 @@ pub fn parse_actor_xml(dir: &str, filename: &str, template_dir: &str) -> Option<
         parent_actor,
         parent_bone,
         weapon_string,
+        item_string,
         inventory_can_be_picked_up,
         inventory_pickup_range,
         inventory_drop_items_on_death,

@@ -303,12 +303,12 @@ pub enum AttackPhase {
 #[derive(Component, Default)]
 pub struct AttackState {
     pub active_attack: Option<ActiveAttack>,
+    pub last_shot_playback: Option<u64>,
 }
 
 #[derive(Default)]
 pub struct ActiveAttack {
     pub hit_entities: Vec<Entity>,
-    pub has_fired_projectile: bool,
     pub end_rotation_notches: i32,
     /// One-shot guard for grab-attack disarms: set the first frame the
     /// anim crosses `AtdtGrab::removes_weapon_phase` so we don't fire

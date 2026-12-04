@@ -66,7 +66,7 @@ fn handle_video_finish(
             play_imf_audio(next_video, &mut commands, &mut assets);
         } else {
             info!("Intro videos finished, transitioning to Menu");
-            next_state.set(AppState::Menu);
+            next_state.set(AppState::Title);
         }
     }
 }

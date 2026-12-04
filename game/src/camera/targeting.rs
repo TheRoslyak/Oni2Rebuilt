@@ -25,16 +25,10 @@ pub fn targeting_camera_system(
         // Lock desired heading directly onto the reticle's X/Y aim.
         // Ignores zone tracking — heading is driven purely by reticle position.
         channel.desired_azimuth = channel.reticle_x;
-        channel.desired_incline = channel.reticle_y;
+        channel.desired_incline = -channel.reticle_y;
 
-        // Force camera tightly behind character over the right shoulder.
-        channel.desired_distance = 1.8;
-
-        // ADS zoom (FOV mapped strictly smaller natively)
-        // We override the package default FOV actively
-        channel.desired_fov = 25.0;
-
-        // Custom focus spatial tracking
-        channel.current_focus_offset = Vec3::new(0.5, 1.3, 0.0); // Right and Up offset over shoulder
+        channel.desired_distance = channel.package_distance;
+        channel.desired_fov = channel.package_fov;
+        channel.desired_focus_offset = channel.package_focus_offset;
     }
 }

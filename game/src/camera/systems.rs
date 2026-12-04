@@ -147,7 +147,9 @@ pub fn update_camera_channel(
         {
             let is_combat = controller.active_mode == ActiveCameraMode::GameFighting;
 
-            let set_name = if is_combat && !pkg.fighting.is_empty() {
+            let set_name = if controller.active_mode == ActiveCameraMode::GameTargeting && !pkg.targeting.is_empty() {
+                &pkg.targeting
+            } else if is_combat && !pkg.fighting.is_empty() {
                 &pkg.fighting
             } else if !pkg.navigation.is_empty() {
                 &pkg.navigation

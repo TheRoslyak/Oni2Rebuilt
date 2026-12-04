@@ -19,7 +19,7 @@ use crate::fight::components::{BlockLibrary, BlockStatus, FighterState};
 use crate::fight::events::{BlockFailedEvent, BlockSuccessEvent};
 use crate::oni2_loader::animation::{AnimId, Oni2AnimLibrary, Oni2AnimState};
 use crate::oni2_loader::parsers::rct::ANIMREACT_NAMES;
-use crate::projectile_system::SpawnProjectileEvent;
+use crate::weapons::FireWeaponMessage;
 use crate::telemetry::bridge::TelemetryChannel;
 
 use super::components::*;
@@ -97,7 +97,6 @@ pub fn attack_sync_system(
             // rotation on an interrupted attack.
             active.end_rotation_notches = 0;
             active.hit_entities.clear();
-            active.has_fired_projectile = false;
 
             // Grab ATDT end rotation notches for the newly started animation
             if let Some(data) = &anim_state.anim.attack_data {
@@ -214,7 +213,7 @@ pub fn apply_end_rotation_on_anim_end_system(
 ///   - Blocked hit → emits BlockSuccessEvent / BlockFailedEvent, zero damage
 ///   - Unblocked hit → InjureMessage as normal
 pub fn hit_detection_system(
-    mut commands: Commands,
+    mut fire: MessageWriter<FireWeaponMessage>,
     mut attackers: Query<(
         Entity,
         &Transform,
@@ -239,8 +238,6 @@ pub fn hit_detection_system(
     mut block_failed_writer: MessageWriter<BlockFailedEvent>,
     mut strike_connected_writer: MessageWriter<StrikeConnectedEvent>,
     query_inventory: Query<&crate::inventory::components::Inventory>,
-    query_weapon: Query<&crate::weapons::components::Weapon>,
-    query_global_transform: Query<&GlobalTransform>,
 ) {
     let now = time.elapsed_secs_f64();
 
@@ -276,70 +273,11 @@ pub fn hit_detection_system(
 
         // --- Weapon Fire ---
         if strike.fire {
-            // Check if we haven't already fired this attack cycle
-            let active_attack = attack_state
-                .active_attack
-                .get_or_insert_with(ActiveAttack::default);
-            if !active_attack.has_fired_projectile {
-                let mut weapon_name_to_fire = "default".to_string();
-                let mut muzzle_bevy_pos = None;
-                let mut muzzle_bevy_dir: Option<Vec3> = None;
-
-                if let Ok(inv) = query_inventory.get(attacker_entity) {
-                    if let Some(weap_ent) = inv.current_weapon_entity() {
-                        if let Ok(weap_tf) = query_global_transform.get(weap_ent) {
-                            if let Ok(weap) = query_weapon.get(weap_ent) {
-                                if !weap.ty.op_modes.is_empty()
-                                    && !weap.ty.op_modes[0].first_state.projectiles.is_empty()
-                                {
-                                    weapon_name_to_fire =
-                                        weap.ty.op_modes[0].first_state.projectiles[0]
-                                            .projectile_name
-                                            .clone();
-
-                                    // Spawn at the weapon entity's world origin
-                                    // (the grip point on the hand) — skipping the
-                                    // un-converted Oni2-space muzzle_offset for
-                                    // now.  Direction comes from the weapon's
-                                    // OWN world forward so side-shots, high/low
-                                    // shots, etc. actually match the animated
-                                    // gun pose.  The legacy mesh loader negates
-                                    // X and Z on vertex positions
-                                    // (oni2_loader/parsers/mesh.rs:106), which
-                                    // effectively rotates the weapon model 180°
-                                    // around Y — so what was +Z (Oni2 barrel
-                                    // forward) becomes -Z in Bevy's mesh-local
-                                    // frame, and `weapon_rot * Vec3::NEG_Z` is
-                                    // the intuitive "forward".  Empirically
-                                    // that fires backwards; the mesh must be
-                                    // imported with the barrel along +Z in the
-                                    // weapon entity's local frame (likely the
-                                    // grip_rot/bone basis eats an extra flip).
-                                    // Use +Z — bullets now match the visible
-                                    // gun direction, including side-shots.
-                                    muzzle_bevy_pos = Some(weap_tf.translation());
-                                    let weapon_rot = weap_tf.compute_transform().rotation;
-                                    muzzle_bevy_dir =
-                                        Some((weapon_rot * Vec3::Z).normalize_or_zero());
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let legacy_spawn_pos = attacker_tf.translation + Vec3::Y * 1.5;
-                let actual_spawn_pos = muzzle_bevy_pos.unwrap_or(legacy_spawn_pos);
-                let actual_spawn_dir =
-                    muzzle_bevy_dir.unwrap_or_else(|| attacker_fighter.facing.normalize_or_zero());
-
-                commands.trigger(SpawnProjectileEvent {
-                    name: weapon_name_to_fire,
-                    position: actual_spawn_pos,
-                    velocity: actual_spawn_dir * 30.0,
-                    owner: attacker_entity,
-                    team: 0, // Fallback team since team system isn't ported
-                });
-                active_attack.has_fired_projectile = true;
+            if attack_state.last_shot_playback != Some(anim_state.playback_serial)
+                && let Some(entity) = query_inventory.get(attacker_entity).ok().and_then(|inv| inv.current_weapon_entity())
+            {
+                fire.write(FireWeaponMessage {entity, multi_dir: false, single_shot: true});
+                attack_state.last_shot_playback = Some(anim_state.playback_serial);
             }
             continue; // Fire strikes don't process melee swept cylinders
         }
@@ -678,6 +616,7 @@ pub fn about_to_be_hit_system(
 
 /// Applies generic injury logic (from strikes, explosions, hazards)
 pub fn injure_system(
+    options: Option<Res<crate::menu::pause::GameOptions>>,
     mut events: MessageReader<InjureMessage>,
     mut query: Query<(
         &mut Health,
@@ -711,6 +650,7 @@ pub fn injure_system(
             continue;
         };
 
+        if players.contains(msg.target) && options.as_ref().is_some_and(|o| o.invincible) { continue; }
         let is_env_hazard = msg.hit_type.eq_ignore_ascii_case("environmentalhazard");
 
         if is_env_hazard {
@@ -916,6 +856,8 @@ pub fn injure_system(
             // Spawn the legacy HealthIndicator
             if let Some(tf) = transform_opt.as_ref() {
                 commands.trigger(crate::fx_system::SpawnFx {
+                    blast_front: None,
+                    rotation: Quat::IDENTITY,
                     name: "HealthIndicator".to_string(),
                     at: Some(tf.translation + Vec3::new(0.0, 2.0, 0.0)),
                     parent: Some(msg.target),
@@ -1121,7 +1063,7 @@ pub fn combo_tracking_system(
 /// — the killing blow's react if
 /// it has `CanBeDieAnimation = true`, otherwise `ANIMDIE_GENERAL`.
 pub fn death_system(
-    health_query: Query<(Entity, &Health), Changed<Health>>,
+    health_query: Query<(Entity, &Health), (Changed<Health>, Without<DeathSequenceTimer>)>,
     fighter_query: Query<(Option<&FighterState>, Option<&ReactLibrary>)>,
     mut death_writer: MessageWriter<DeathMessage>,
     mut die_writer: MessageWriter<crate::animator::PlayDieMessage>,

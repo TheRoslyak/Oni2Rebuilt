@@ -36,6 +36,7 @@ pub struct InputState {
 
     /// True when the player has the lock-on button (R1) engaged, requesting reticle targeting.
     pub targeting_modifier: bool,
+    pub pickup_gesture: bool,
     /// Analog look/aim inputs from the right stick or mouse deltas.
     pub reticle_input: Vec2,
     /// True if reticle_input is an absolute stick position (-1..1), false if relative frame delta.

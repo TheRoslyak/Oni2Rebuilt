@@ -61,7 +61,7 @@ impl Plugin for CameraPlugin {
                 PostUpdate,
                 (
                     systems::update_camera_channel,
-                    follow::follow_camera_system.after(systems::update_camera_channel),
+                    follow::follow_camera_system.after(systems::update_camera_channel).after(fight::fight_camera_system),
                     fight::fight_camera_system.after(systems::update_camera_channel),
                     script::script_camera_system.after(systems::update_camera_channel),
                     targeting::targeting_camera_system.after(systems::update_camera_channel),

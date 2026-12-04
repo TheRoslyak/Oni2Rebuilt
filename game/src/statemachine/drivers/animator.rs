@@ -358,12 +358,12 @@ if GroundLost                 { Broadcast StartFall;          goto FALL }
 if PadPressed("PADCMD_JUMP")  { Broadcast StartJumpCompress;  goto JUMP }
 if PadPressed("PADCMD_EVADE") { Broadcast StartEvade;         goto EVADE }
 if PadPressed("PADCMD_SLIDE") { Broadcast StartSlide;         goto SLIDE }
-if PadPressed("PADCMD_CROUCH"){ Broadcast StartCrouch;        goto CROUCH }
+if PadCmd("PADCMD_CROUCH")    { Broadcast StartCrouch;        goto CROUCH }
 ; TODO: this is going to have to detect a ledge grab button press as well as it being available
 if WallGrabAvailable          { Broadcast StartLedgeGrab;     goto LEDGE_HANG }
 ; TODO: this is going to have to detect a zipline button press as well as it being available
 if ZiplineAvailable           { Broadcast StartZiplineGrab;   goto ZIPLINE }
-if PadPressed("PADCMD_PICKUP"){ Broadcast StartPickup;        goto PICKUP }
+; Picking up is contextual: the inventory system dispatches the action on a successful pickup.
 if CustomAnimRequested        { Broadcast StartCustomAnim;    goto CUSTOM_ANIM }
 
 #JUMP
@@ -490,6 +490,23 @@ mod tests {
         let out = rt.tick(&mut ctx);
         assert_eq!(rt.current_state, jump);
         assert!(out.broadcasts.iter().any(|b| b == "StartJumpCompress"));
+    }
+
+    #[test]
+    fn aiming_without_a_pickup_keeps_ground_controls_available() {
+        let data = Arc::new(load_embedded().expect("animator FSM"));
+        let idle = data.index_of_or_zero("IDLE");
+        let mut rt = SmRuntime::<AnimatorDriver>::new(data, idle);
+        let mut ctx = AnimatorCtx::default();
+        ctx.pressed_pad_cmds.insert("PADCMD_PICKUP".into());
+        rt.tick(&mut ctx);
+        assert_eq!(rt.current_state, idle);
+        ctx.pressed_pad_cmds.clear();
+        // A held trigger must still take effect if the press occurred during landing.
+        ctx.active_pad_cmds.insert("PADCMD_CROUCH".into());
+        assert!(rt.tick(&mut ctx).broadcasts.iter().any(|b| b == "StartCrouch"));
+        ctx.active_pad_cmds.clear();
+        assert!(rt.tick(&mut ctx).broadcasts.iter().any(|b| b == "EndCrouch"));
     }
 
     #[test]

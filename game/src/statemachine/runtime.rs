@@ -224,7 +224,7 @@ pub fn build_fsm_packet(
         pad |= pad_flags::PADCMD_LARIAT;
     }
 
-    if mapper.get("PADCMD_WEAPON_FIRE") > 0.0 {
+    if mapper.get("PADCMD_WEAPON_FIRE") > 0.0 && mapper.get("PADCMD_WEAPON_LOCKON") > 0.0 {
         let fwd = mapper.get("PADCMD_CHR_FWD") > 0.0;
         let back = mapper.get("PADCMD_CHR_BAK") > 0.0;
         let left = mapper.get("PADCMD_CHR_LFT") > 0.0;
@@ -508,6 +508,7 @@ pub fn apply_timing_windows(
 
 /// Tick every player's FsmRuntime and apply the resulting animation outputs.
 pub fn fsm_update_system(
+    weapons: Query<&crate::weapons::components::Weapon>,
     time: Res<Time>,
     pad_mapper: Res<PadMapper>,
     pad_settings: Res<PadTuneSettings>,
@@ -610,6 +611,22 @@ pub fn fsm_update_system(
             fighter_state_opt,
             inventory_opt,
         );
+        if inventory_opt.and_then(|inv| inv.current_weapon_entity())
+            .and_then(|e| weapons.get(e).ok()).is_some_and(|w| w.hold_type() == crate::weapons::components::HoldType::Pipe)
+        {
+            packet.has_weapon = Some("PIPE".into());
+        }
+        // The pad also reports punch/action bits on a fire press. Enter the
+        // authored shooting tree before the generic punch rules consume it.
+        if input.targeting_modifier && gated_input.attack
+            && pad_mapper.get("PADCMD_WEAPON_FIRE") > 0.0
+            && ap_opt.is_some_and(|ap| ap.is_weapon_drawn() && !ap.is_reacting())
+            && inventory_opt.and_then(|inv| inv.current_weapon_entity())
+                .and_then(|e| weapons.get(e).ok()).is_some_and(|w| w.hold_type() == crate::weapons::components::HoldType::Pistol)
+            && let Some(&state) = runtime.sm.data.state_index.get("ATTACK_START_SHOOTING_TREE")
+        {
+            runtime.sm.current_state = state;
+        }
         if is_critical_frame {
             packet.ctrl_flags |= ctrl_flags::CRITICAL_FRAME;
         }

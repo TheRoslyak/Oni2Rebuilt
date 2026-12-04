@@ -93,6 +93,7 @@ pub fn apply_camera_transform(
         &mut Projection,
     )>,
     spatial_query: avian3d::prelude::SpatialQuery,
+    sensors: Query<(), With<avian3d::prelude::Sensor>>,
 ) {
     let dt = time.delta_secs();
 
@@ -143,11 +144,11 @@ pub fn apply_camera_transform(
         if cast_dist > 0.01 {
             // Exclude the player/focus entity so camera does not hit them
             let filter =
-                avian3d::prelude::SpatialQueryFilter::from_excluded_entities([channel.focus_actor]);
+                avian3d::prelude::SpatialQueryFilter::from_mask(crate::combat::bundles::GameLayer::Default).with_excluded_entities([channel.focus_actor]);
 
             // Ray cast to keep camera comfortably out of walls
             if let Some(hit) =
-                spatial_query.cast_ray(target_base, cast_dir, cast_dist, true, &filter)
+                spatial_query.cast_ray_predicate(target_base, cast_dir, cast_dist, true, &filter, &|e| !sensors.contains(e))
             {
                 // If hit, push camera closer across the vector
                 desired_pos = target_base + cast_dir * (hit.distance * 0.85); // 0.85 to add buffer

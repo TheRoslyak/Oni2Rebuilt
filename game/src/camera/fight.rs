@@ -12,6 +12,7 @@ use bevy::prelude::*;
 /// Calculates optimal desired azimuth and distance for the combat state.
 pub fn fight_camera_system(
     time: Res<Time>,
+    settings: Res<crate::player::sticks::StickSettings>,
     mut camera_query: Query<(&CameraController, &mut CameraChannel)>,
 ) {
     let dt = time.delta_secs();
@@ -40,7 +41,7 @@ pub fn fight_camera_system(
 
         let focus_dist = channel.current_distance;
 
-        if focus_dist > inner_dz {
+        if settings.auto_follow && focus_dist > inner_dz {
             // Spin if outer radius reached natively.
             channel.desired_azimuth = channel.current_focus_azimuth;
         }

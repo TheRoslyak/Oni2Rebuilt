@@ -14,6 +14,8 @@ use crate::oni2_loader::registries::{FxLibrary, ParticleLibrary, try_load_ptx};
 
 #[derive(Event, Debug, Clone)]
 pub struct SpawnFx {
+    pub blast_front: Option<crate::blast_fx::BlastFront>,
+    pub rotation: Quat,
     pub name: String,
     pub at: Option<Vec3>,
     pub parent: Option<Entity>,
@@ -78,7 +80,7 @@ impl Plugin for FxPlugin {
             .add_systems(Update, crate::blast_fx::update_blast_flash_system)
             .add_systems(
                 OnExit(crate::menu::AppState::InGame),
-                crate::blast_fx::reset_blast_flash_on_exit,
+                crate::blast_fx::reset_blast_flash_on_exit.run_if(crate::menu::pause::leaving_level),
             );
     }
 }
@@ -235,6 +237,7 @@ fn handle_play_sound(
     });
 
     commands.spawn((
+        Name::new(format!("SFX:{resolved_name}")),
         bevy::audio::AudioPlayer(source_handle),
         bevy::audio::PlaybackSettings {
             mode: if subsong.loop_flag {
@@ -579,6 +582,7 @@ fn handle_spawn_fx(
             crate::oni2_loader::parsers::effect::EffectDef::Sprite(_) => "Sprite",
             crate::oni2_loader::parsers::effect::EffectDef::Flash(_) => "Flash",
             crate::oni2_loader::parsers::effect::EffectDef::Laser(_) => "Laser",
+            crate::oni2_loader::parsers::effect::EffectDef::Sfx(_) => "Sfx",
             crate::oni2_loader::parsers::effect::EffectDef::Strike(_) => "Strike",
             crate::oni2_loader::parsers::effect::EffectDef::HealthIndicator(_) => "HealthIndicator",
             crate::oni2_loader::parsers::effect::EffectDef::BlastFire(_) => "BlastFire",
@@ -588,6 +592,13 @@ fn handle_spawn_fx(
             "handle_spawn_fx: name='{}' resolved kind={} at={:?} parent={:?}",
             ev.name, kind, ev.at, ev.parent
         );
+
+        if let crate::oni2_loader::parsers::effect::EffectDef::Sfx(sound) = fx_def {
+            if ev.start_active && let Some(package) = &sound.audio_package {
+                commands.trigger(PlaySound {script_entity:ev.parent.unwrap_or(Entity::PLACEHOLDER),actor:None,name:package.clone()});
+            }
+            return;
+        }
 
         let ptx_ref = match fx_def {
             crate::oni2_loader::parsers::effect::EffectDef::Particle(p) => Some(&p.system),
@@ -740,7 +751,7 @@ fn handle_spawn_fx(
                 &mut images,
                 fd,
                 world_pos,
-                ev.parent,
+                ev.parent.filter(|_| ev.at.is_none()),
             );
         } else if let crate::oni2_loader::parsers::effect::EffectDef::Sprite(sd) = fx_def {
             // Continuous-while-controlled billboards (muzzle flashes,
@@ -777,17 +788,12 @@ fn handle_spawn_fx(
                 target_health,
             );
         } else if let crate::oni2_loader::parsers::effect::EffectDef::BlastFire(bd) = fx_def {
-            // Hardcoded `fxBlastFireType` asset triple was preloaded at
-            // startup; spawn parents + per-pass renderable children at
-            // the requested position.  The path-traversal + light fade
-            // (`update_blast_fire_system`) will be wired in a follow-up
-            // pass — for now the geometry sits at the spawn point so
-            // the asset/material/UV-animation pipeline can be verified
-            // end-to-end through the `blast_test` layout's makefx call.
             let world_pos = ev.at.unwrap_or(Vec3::ZERO);
             if let Some(entity) = crate::blast_fx::spawn_blast_fire(
                 &mut commands,
                 bd,
+                ev.blast_front,
+                ev.rotation,
                 world_pos,
                 ev.parent,
                 &blast_assets,
@@ -890,6 +896,8 @@ fn handle_actor_fx_attachments(
                     fx_name, entity, fx_type.start_active
                 );
                 commands.trigger(SpawnFx {
+                    blast_front: None,
+                    rotation: Quat::IDENTITY,
                     name: fx_name.clone(),
                     at: Some(fx_type.ptx_offset),
                     parent: Some(entity),

@@ -673,8 +673,8 @@ fn do_end_action(
     action: MainAction,
     subaction: i32,
     ap: &mut ActionPlayer,
-    _lib: &Oni2AnimLibrary,
-    _state: &mut Oni2AnimState,
+    lib: &Oni2AnimLibrary,
+    state: &mut Oni2AnimState,
 ) {
     match action {
         MainAction::Slide => {
@@ -685,7 +685,10 @@ fn do_end_action(
             ap.jump_index = -1;
         }
         MainAction::Crouch => {
-            ap.flags &= !action_flags::CROUCHING;
+            if ap.is_crouching() {
+                ap.flags &= !action_flags::CROUCHING;
+                if lib.play("ANIMNAV_STOP_CROUCH", state) { state.looping = false; }
+            }
         }
         MainAction::FightStance => {
             if subaction == sub_state_0::TRANSITION_FIGHTSTANCE_END {
@@ -1491,6 +1494,12 @@ pub fn animator_broadcast_handler(
 ) {
     for ev in events.read() {
         match ev.payload.as_str() {
+            "StartCrouch" => {
+                start_action_writer.write(StartActionMessage { entity: ev.entity, action: MainAction::Crouch, substate: 0 });
+            }
+            "EndCrouch" => {
+                commands.write_message(EndActionMessage { entity: ev.entity, action: MainAction::Crouch, subaction: -1 });
+            }
             "StartJumpCompress" => {
                 if let Ok((_, mut ap, input_opt, _, _, _, _)) = player_query.get_mut(ev.entity) {
                     // Mid-air press → somersault.  Mirror the legacy
@@ -1506,6 +1515,7 @@ pub fn animator_broadcast_handler(
                     // so `is_grounded` is still true and the
                     // replenisher refills the budget — making the
                     // next press look like a fresh first jump.
+                    ap.flags &= !action_flags::CROUCHING;
                     let mid_air =
                         ap.sub_state_1 == crate::animator::components::sub_state_1::JUMP_MAIN;
                     if ap.jumps_remaining > 0 {
@@ -1616,11 +1626,11 @@ pub fn animator_broadcast_handler(
             }
 
             // StartDeath / StartReact / StartEvade / StartSlide /
-            // StartCrouch / EndCrouch / StartLedgeGrab / StartLedgeClamber
+            // StartLedgeGrab / StartLedgeClamber
             // / StartPickup / StartCustomAnim: not yet wired to Actions; silent no-ops
             // until those modes migrate to the action pipeline.
             "StartDeath" | "StartReact" | "EndReact" | "StartEvade" | "StartSlide"
-            | "StartCrouch" | "EndCrouch" | "StartLedgeGrab" | "StartLedgeClamber"
+            | "StartLedgeGrab" | "StartLedgeClamber"
             | "StartPickup" | "StartCustomAnim" => {}
 
             _ => {

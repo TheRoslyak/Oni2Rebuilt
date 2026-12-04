@@ -48,6 +48,21 @@ use super::events::{
 // add_weapon_system
 // ---------------------------------------------------------------------------
 
+pub(super) fn strip_model_colliders(commands: &mut Commands, model: Entity) {
+    commands.queue(move |world: &mut World| {
+        let mut queue = vec![model];
+        while let Some(entity) = queue.pop() {
+            if let Some(children) = world.get::<Children>(entity) {
+                queue.extend(children.iter());
+            }
+            if let Ok(mut e) = world.get_entity_mut(entity) {
+                e.remove::<avian3d::prelude::Collider>();
+                e.remove::<avian3d::prelude::RigidBody>();
+            }
+        }
+    });
+}
+
 pub fn add_weapon_system(
     mut reader: MessageReader<AddWeaponByNameMessage>,
     mut out: MessageWriter<WeaponPickedUpMessage>,
@@ -133,20 +148,7 @@ pub fn add_weapon_system(
                 commands.entity(weapon_entity).add_child(mesh_entity);
 
                 // Strip colliders from the spawned weapon so it doesn't push the player around
-                commands.queue(move |world: &mut World| {
-                    let mut queue = vec![mesh_entity];
-                    while let Some(e) = queue.pop() {
-                        if let Some(children) = world.get::<Children>(e) {
-                            for child in children {
-                                queue.push(*child);
-                            }
-                        }
-                        if let Ok(mut emut) = world.get_entity_mut(e) {
-                            emut.remove::<avian3d::prelude::Collider>();
-                            emut.remove::<avian3d::prelude::RigidBody>();
-                        }
-                    }
-                });
+                strip_model_colliders(&mut commands, mesh_entity);
             } else {
                 warn!(
                     "inventory: weapon '{}' failed to spawn entity_type='{}' (dir='{}') — weapon entity will exist without a visible mesh",
@@ -194,8 +196,8 @@ pub fn add_weapon_system(
             ty: inv_ty.clone(),
             weapon_entity,
         });
-        if first {
-            inv.current_weapon = Some(0);
+        if first || msg.ammo_override.is_some() {
+            inv.current_weapon = Some(inv.weapon_slots.len() - 1);
         }
 
         out.write(WeaponPickedUpMessage {
@@ -331,20 +333,16 @@ pub fn drop_weapon_system(
         // the auto-pickup radius and as a guidance value to scripts; the
         // actual scatter comes from `PickupBallistic::random_toss()`.
         let drop_pos = wielder_tf.translation + Vec3::Y * 1.2;
-        let pickup = commands
-            .spawn((
+        let pickup = slot.weapon_entity;
+        commands.entity(pickup)
+            .remove::<(Weapon, ChildOf)>()
+            .insert((
                 Name::new(format!("Pickup:{}", slot.ty.base.name)),
-                Transform::from_translation(drop_pos),
-                GlobalTransform::default(),
-                Pickup::Weapon {
-                    ty: slot.ty.clone(),
-                    ammo,
-                },
+                Transform::from_translation(drop_pos).with_rotation(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)),
+                Visibility::Visible,
+                Pickup::Weapon {ty: slot.ty.clone(), ammo},
                 crate::inventory::pickup_fx::PickupBallistic::random_toss(),
-            ))
-            .id();
-
-        commands.entity(slot.weapon_entity).despawn();
+            ));
 
         inv.current_weapon = match inv.current_weapon {
             Some(i) if i == msg.slot_index => {
@@ -419,6 +417,8 @@ pub fn drop_item_system(
                 Name::new(format!("Pickup:{}", slot.ty.base.name)),
                 Transform::from_translation(drop_pos),
                 GlobalTransform::default(),
+                Visibility::Visible,
+                crate::menu::InGameEntity,
                 Pickup::Item {
                     ty: slot.ty.clone(),
                     quantity: slot.quantity,
@@ -561,22 +561,39 @@ pub fn use_item_system(
 // pickup_system
 // ---------------------------------------------------------------------------
 
-/// Continuously dispatches `PickUpItemsMessage` for every player
-/// entity that owns an Inventory.  Mirrors the legacy ONI auto-
-/// pickup feel — players collect items by walking over them within
-/// their `PickUpRange`, no key-press needed.  The downstream
-/// `pickup_system` does the actual radius filter + grant + despawn,
-/// so a fresh message every tick is cheap: if no pickup is in range
-/// the iteration completes with no side effects.
-pub fn player_auto_pickup_system(
-    players: Query<Entity, (With<crate::player::components::Player>, With<Inventory>)>,
-    mut pick_writer: MessageWriter<PickUpItemsMessage>,
+/// A shoulder press near a pickup is consumed until release so it cannot also
+/// draw or aim a weapon. Choose one reachable item per press.
+pub fn player_pickup_input_system(
+    mut players: Query<(Entity, &Inventory, &Transform, Option<&crate::oni2_loader::spawn::CreatureRenderOffset>, &mut crate::player::components::InputState), With<crate::player::components::Player>>,
+    pads: Query<&Gamepad>,
+    keys: Res<ButtonInput<KeyCode>>,
+    settings: Res<crate::player::sticks::StickSettings>,
+    objects: Query<(Entity, &Transform, &Pickup)>,
+    mut requests: MessageWriter<PickUpItemsMessage>,
+    mut actions: MessageWriter<crate::animator::StartActionMessage>,
 ) {
-    for entity in &players {
-        pick_writer.write(PickUpItemsMessage {
-            entity,
-            specific_pickup: None,
-        });
+    let button = settings.button(GamepadButton::RightTrigger);
+    let key = settings.key(KeyCode::ControlLeft);
+    let pressed = keys.just_pressed(key) || pads.iter().any(|pad| pad.just_pressed(button));
+    let held = keys.pressed(key) || pads.iter().any(|pad| pad.pressed(button));
+    for (actor, bag, transform, offset, mut input) in &mut players {
+        // PS2 layout and pickup ranges are measured from the character origin at its feet.
+        let feet = transform.translation - Vec3::Y * offset.map_or(0.0, |o| o.physics_center_height);
+        if !held { input.pickup_gesture = false; }
+        if pressed && !input.pickup_gesture {
+            let nearest = objects.iter().filter(|(_,_,pickup)| match pickup {
+                Pickup::Weapon {ty,..} => bag.can_add_weapon(ty),
+                Pickup::Item {ty,..} => bag.find_item_slot(&ty.base.name).is_some() || bag.can_add_item(ty),
+            }).map(|(id,t,_)|(id,t.translation.distance_squared(feet)))
+              .filter(|(_,d)| *d <= bag.pickup_range.powi(2))
+              .min_by(|a,b| a.1.total_cmp(&b.1));
+            if let Some((id,_)) = nearest {
+                input.pickup_gesture = true;
+                actions.write(crate::animator::StartActionMessage {entity: actor, action: crate::animator::MainAction::Pickup, substate: 0});
+                requests.write(PickUpItemsMessage {entity:actor, specific_pickup:Some(id)});
+            }
+        }
+        if input.pickup_gesture { input.targeting_modifier = false; }
     }
 }
 
@@ -714,6 +731,7 @@ pub fn inventory_forward_fire_system(
             fire_writer.write(FireWeaponMessage {
                 entity: weapon_entity,
                 multi_dir: msg.multi_dir,
+                single_shot: false,
             });
         }
     }

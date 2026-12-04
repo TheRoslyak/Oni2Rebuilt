@@ -79,7 +79,7 @@ fn handle_spawn_projectile(
     if let Some(def) = proj_lib.projectiles.get(&lower_name) {
         let mut ec = commands.spawn((
             Transform::from_translation(ev.position),
-            GlobalTransform::default(),
+            GlobalTransform::from_translation(ev.position),
             ProjectileInstance {
                 owner: ev.owner,
                 team: ev.team,
@@ -102,6 +102,8 @@ fn handle_spawn_projectile(
 
         if let Some(ref fx) = def.flight_fx() {
             commands.trigger(SpawnFx {
+                blast_front: None,
+                rotation: Quat::IDENTITY,
                 name: fx.clone(),
                 at: Some(ev.position),
                 parent: Some(entity),
@@ -142,6 +144,8 @@ fn projectile_collision_system(
     mut commands: Commands,
     query: Query<(Entity, &Transform, &LinearVelocity, &ProjectileInstance)>,
     spatial_query: SpatialQuery,
+    sensors: Query<(), With<Sensor>>,
+    parents: Query<&ChildOf>,
     mut impact_writer: MessageWriter<ImpactMessage>,
     time: Res<Time>,
 ) {
@@ -160,7 +164,8 @@ fn projectile_collision_system(
         let filter = SpatialQueryFilter::from_excluded_entities([entity, instance.owner]);
 
         if let Ok(dir3) = Dir3::new(direction)
-            && let Some(hit) = spatial_query.cast_ray(prev_pos, dir3, distance, true, &filter)
+            && let Some(hit) = spatial_query.cast_ray_predicate(prev_pos, dir3, distance, true, &filter,
+                &|collider| !sensors.contains(collider) && !parents.iter_ancestors(collider).any(|p| p == instance.owner))
         {
             let hit_pos = prev_pos + direction * hit.distance;
 
@@ -175,6 +180,8 @@ fn projectile_collision_system(
 
             if let Some(ref explode_fx) = instance.def.explode_fx() {
                 commands.trigger(SpawnFx {
+                    blast_front: None,
+                    rotation: Quat::IDENTITY,
                     name: explode_fx.clone(),
                     at: Some(hit_pos),
                     parent: None,
@@ -197,6 +204,8 @@ fn projectile_lifetime_system(
                 && let Some(ref explode_fx) = instance.def.explode_fx()
             {
                 commands.trigger(SpawnFx {
+                    blast_front: None,
+                    rotation: Quat::IDENTITY,
                     name: explode_fx.clone(),
                     at: Some(transform.translation),
                     parent: None,
@@ -211,15 +220,41 @@ fn projectile_lifetime_system(
 fn damage_router_system(
     mut messages: MessageReader<ImpactMessage>,
     mut health_query: Query<&mut crate::combat::components::Health>,
+    parents: Query<&ChildOf>,
 ) {
     for ev in messages.read() {
-        if let Some(hit_entity) = ev.hit_entity
-            && let Ok(mut health) = health_query.get_mut(hit_entity)
-        {
-            health.current -= ev.damage;
-            if health.current <= 0.0 {
-                info!("Entity {:?} destroyed by projectile damage", hit_entity);
-            }
+        let Some(collider) = ev.hit_entity else { continue };
+        let Some(target) = std::iter::once(collider).chain(parents.iter_ancestors(collider))
+            .find(|e| health_query.contains(*e)) else { continue };
+        let Ok(mut health) = health_query.get_mut(target) else { continue };
+        if health.current > 0.0 && ev.damage > 0.0 {
+            health.current = (health.current - ev.damage).max(0.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::components::Health;
+
+    #[test]
+    fn projectile_on_child_collider_only_kills_the_actor_once() {
+        let mut app = App::new();
+        app.add_message::<ImpactMessage>().add_systems(Update, damage_router_system);
+        let actor = app.world_mut().spawn(Health::new(30.0)).id();
+        let collider = app.world_mut().spawn(ChildOf(actor)).id();
+        for expected in [10.0, 0.0, 0.0] {
+            app.world_mut().write_message(ImpactMessage {
+                hit_entity: Some(collider),
+                hit_position: Vec3::ZERO,
+                hit_normal: Vec3::Y,
+                hit_type: HitType::Ballistic,
+                damage: 20.0,
+                impulse: Vec3::ZERO,
+            });
+            app.update();
+            assert_eq!(app.world().get::<Health>(actor).unwrap().current, expected);
         }
     }
 }

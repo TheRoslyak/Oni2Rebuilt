@@ -27,12 +27,13 @@ const JUMP_IMPULSE: f32 = 8.0;
 /// Space and left-mouse both trigger the primary attack.
 /// Q triggers jump (Space is now attack).
 pub fn keyboard_input_system(
+    profile: Res<super::sticks::StickSettings>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     script: Res<super::padscript::PadScript>,
-    mut query: Query<(&mut InputState, Option<&crate::fight::components::FighterState>), With<Player>>,
+    mut query: Query<(&mut InputState, Option<&crate::fight::components::FighterState>, Option<&crate::inventory::components::Inventory>), With<Player>>,
 ) {
-    for (mut input, fs_opt) in &mut query {
+    for (mut input, fs_opt, inventory) in &mut query {
         if let Some(fs) = fs_opt {
             if fs.is_grappling() || fs.is_being_grappled() {
                 *input = InputState::default();
@@ -42,16 +43,16 @@ pub fn keyboard_input_system(
 
         // Movement: W=forward(−y), S=back(+y), A=left(+x), D=right(−x)
         let mut movement = Vec2::ZERO;
-        if keyboard.pressed(KeyCode::KeyW) {
+        if keyboard.pressed(profile.key(KeyCode::KeyW)) {
             movement.y -= 1.0;
         }
-        if keyboard.pressed(KeyCode::KeyS) {
+        if keyboard.pressed(profile.key(KeyCode::KeyS)) {
             movement.y += 1.0;
         }
-        if keyboard.pressed(KeyCode::KeyA) {
+        if keyboard.pressed(profile.key(KeyCode::KeyA)) {
             movement.x += 1.0;
         }
-        if keyboard.pressed(KeyCode::KeyD) {
+        if keyboard.pressed(profile.key(KeyCode::KeyD)) {
             movement.x -= 1.0;
         }
         input.movement = if movement.length_squared() > 0.0 {
@@ -62,17 +63,20 @@ pub fn keyboard_input_system(
 
         // Attack inputs
         input.attack =
-            keyboard.just_pressed(KeyCode::Space) || mouse.just_pressed(MouseButton::Left);
-        input.attack_two = mouse.just_pressed(MouseButton::Right);
+            keyboard.just_pressed(profile.key(KeyCode::Space)) || mouse.just_pressed(MouseButton::Left);
+        input.attack_two = keyboard.just_pressed(profile.key(KeyCode::KeyR)) || mouse.just_pressed(MouseButton::Right);
 
         // Other actions
-        input.blocking = keyboard.pressed(KeyCode::ShiftLeft);
-        input.grab = keyboard.just_pressed(KeyCode::KeyE);
-        input.jump = keyboard.just_pressed(KeyCode::KeyQ);
-        input.evade = keyboard.just_pressed(KeyCode::KeyF);
+        input.blocking = keyboard.pressed(profile.key(KeyCode::ShiftLeft));
+        let action = keyboard.just_pressed(profile.key(KeyCode::KeyE));
+        let armed = inventory.and_then(|inv| inv.current_weapon_entity()).is_some();
+        input.attack |= action && armed;
+        input.grab = action && !armed;
+        input.jump = keyboard.just_pressed(profile.key(KeyCode::KeyQ));
+        input.evade = !profile.binds_key(KeyCode::KeyF) && keyboard.just_pressed(KeyCode::KeyF);
         
         // Targeting
-        input.targeting_modifier = keyboard.pressed(KeyCode::ControlLeft);
+        input.targeting_modifier = keyboard.pressed(profile.key(KeyCode::ControlLeft));
         input.reticle_input = Vec2::ZERO;
         input.reticle_input_is_absolute = false;
 
@@ -93,16 +97,16 @@ pub fn keyboard_input_system(
 /// Reads any connected gamepad and merges into InputState.
 /// This runs *after* keyboard_input_system so gamepad can override/supplement.
 pub fn gamepad_input_system(
-    pad_settings: Res<PadTuneSettings>,
+    sticks: Res<super::sticks::StickSettings>,
     gamepads: Query<(Entity, &Gamepad)>,
-    mut query: Query<(&mut InputState, Option<&crate::fight::components::FighterState>), With<Player>>,
+    mut query: Query<(&mut InputState, Option<&crate::fight::components::FighterState>, Option<&crate::inventory::components::Inventory>), With<Player>>,
 ) {
     // Find the first connected gamepad
     let Some((_, gamepad)) = gamepads.iter().next() else {
         return;
     };
 
-    for (mut input, fs_opt) in &mut query {
+    for (mut input, fs_opt, inventory) in &mut query {
         if let Some(fs) = fs_opt {
             if fs.is_grappling() || fs.is_being_grappled() {
                 *input = InputState::default();
@@ -111,45 +115,26 @@ pub fn gamepad_input_system(
         }
 
         // Left stick → movement
-        let lx = gamepad.get(GamepadAxis::LeftStickX).unwrap_or(0.0);
-        let ly = gamepad.get(GamepadAxis::LeftStickY).unwrap_or(0.0);
-        let stick = Vec2::new(-lx, ly); // x-flip matches WASD convention
-        let deadzone = pad_settings.threshold;
-        if stick.length() > deadzone {
-            input.movement = stick.normalize();
+        let stick = sticks.left(gamepad);
+        if stick != Vec2::ZERO {
+            // Gamepad axes point right/up. InputState uses negative X/Y for D/W.
+            input.movement = -stick;
         }
 
-        // Face buttons (Xbox layout)
-        if gamepad.just_pressed(GamepadButton::South) {
-            // A button — jump
-            input.jump = true;
-        }
-        if gamepad.just_pressed(GamepadButton::West) {
-            // X button — primary attack
-            input.attack = true;
-        }
-        if gamepad.just_pressed(GamepadButton::North) {
-            // Y button — secondary attack
-            input.attack_two = true;
-        }
-        if gamepad.just_pressed(GamepadButton::East) {
-            // B button — evade
-            input.evade = true;
-        }
-
-        // Shoulder buttons
-        input.blocking = gamepad.pressed(GamepadButton::LeftTrigger);
-
-        if gamepad.just_pressed(GamepadButton::RightTrigger) {
-            input.grab = true;
-        }
-
-        // Targeting
-        input.targeting_modifier = gamepad.pressed(GamepadButton::RightTrigger);
-        let rx = gamepad.get(GamepadAxis::RightStickX).unwrap_or(0.0);
-        let ry = gamepad.get(GamepadAxis::RightStickY).unwrap_or(0.0);
-        let stick = Vec2::new(rx, ry);
-        if stick.length() > pad_settings.threshold {
+        let tapped = |key| gamepad.just_pressed(sticks.button(key));
+        let held = |key| gamepad.pressed(sticks.button(key));
+        input.jump |= tapped(GamepadButton::South);
+        input.attack |= tapped(GamepadButton::North);
+        input.attack_two |= tapped(GamepadButton::West);
+        let action = tapped(GamepadButton::East);
+        let armed = inventory.and_then(|inv| inv.current_weapon_entity()).is_some();
+        input.attack |= action && armed;
+        input.grab |= action && !armed;
+        input.evade |= tapped(GamepadButton::LeftThumb);
+        input.blocking |= held(GamepadButton::LeftTrigger2);
+        input.targeting_modifier |= held(GamepadButton::RightTrigger);
+        let stick = sticks.right(gamepad);
+        if stick != Vec2::ZERO {
             input.reticle_input = stick;
             input.reticle_input_is_absolute = true;
         }
@@ -183,9 +168,12 @@ pub fn gamepad_input_system(
 pub fn pad_mapper_update_system(
     time: Res<Time>,
     pad_settings: Res<PadTuneSettings>,
+    sticks: Res<super::sticks::StickSettings>,
     keyboard: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     gamepads: Query<(Entity, &Gamepad)>,
+    wielders: Query<(&crate::inventory::components::Inventory, &crate::animator::components::ActionPlayer, &InputState), With<Player>>,
+    weapons: Query<&crate::weapons::components::Weapon>,
     mut pad_mapper: ResMut<PadMapper>,
     mut cushion: ResMut<super::components::MenuTransitionInputCushion>,
     script: Res<super::padscript::PadScript>,
@@ -209,109 +197,39 @@ pub fn pad_mapper_update_system(
 
     // ── Unified Button Handling ──────────────────────────────────────────
 
-    // Rup (Space / Gamepad North)
-    let rup_pressed = keyboard.just_pressed(KeyCode::Space)
-        || gamepad_opt
-            .map(|g| g.just_pressed(GamepadButton::North))
-            .unwrap_or(false);
-    let rup_held = keyboard.pressed(KeyCode::Space)
-        || gamepad_opt
-            .map(|g| g.pressed(GamepadButton::North))
-            .unwrap_or(false);
-    if rup_pressed {
-        frame.press("Rup");
-    } else if rup_held {
-        frame.hold("Rup");
+    let tapped = |key| gamepad_opt.is_some_and(|p| p.just_pressed(sticks.button(key)));
+    let held = |key| gamepad_opt.is_some_and(|p| p.pressed(sticks.button(key)));
+    let key_tap = |key| keyboard.just_pressed(sticks.key(key));
+    let key_hold = |key| keyboard.pressed(sticks.key(key));
+    let pickup = wielders.single().ok().is_some_and(|(_, _, i)| i.pickup_gesture);
+    let pistol = wielders.single().ok().is_some_and(|(inventory, _, _)| {
+        inventory.current_weapon_entity().and_then(|e| weapons.get(e).ok())
+            .is_some_and(|w| w.hold_type() == crate::weapons::components::HoldType::Pistol)
+    });
+    let aim_chord = !pickup && pistol && (held(GamepadButton::RightTrigger) || key_hold(KeyCode::ControlLeft));
+    let punch_pressed = key_tap(KeyCode::Space) || tapped(GamepadButton::North);
+    let punch_held = key_hold(KeyCode::Space) || held(GamepadButton::North);
+    for (name, button, key_pressed, key_held) in [
+        ("Rup", GamepadButton::North, key_tap(KeyCode::Space), key_hold(KeyCode::Space)),
+        ("Rdown", GamepadButton::South, key_tap(KeyCode::KeyQ), key_hold(KeyCode::KeyQ)),
+        ("Rleft", GamepadButton::East, key_tap(KeyCode::KeyE) || mouse.just_pressed(MouseButton::Left), key_hold(KeyCode::KeyE) || mouse.pressed(MouseButton::Left)),
+        ("Rright", GamepadButton::West, key_tap(KeyCode::KeyR) || mouse.just_pressed(MouseButton::Right), key_hold(KeyCode::KeyR) || mouse.pressed(MouseButton::Right)),
+        ("L1", GamepadButton::LeftTrigger, key_tap(KeyCode::Tab), key_hold(KeyCode::Tab)),
+        ("R3", GamepadButton::RightThumb, key_tap(KeyCode::KeyV) || key_tap(KeyCode::KeyH), key_hold(KeyCode::KeyV) || key_hold(KeyCode::KeyH)),
+        ("Lup", GamepadButton::DPadUp, key_tap(KeyCode::Numpad8), key_hold(KeyCode::Numpad8)),
+        ("Ldown", GamepadButton::DPadDown, key_tap(KeyCode::Numpad2), key_hold(KeyCode::Numpad2)),
+        ("Lleft", GamepadButton::DPadLeft, key_tap(KeyCode::Numpad4), key_hold(KeyCode::Numpad4)),
+        ("Lright", GamepadButton::DPadRight, key_tap(KeyCode::Numpad6), key_hold(KeyCode::Numpad6)),
+    ] {
+        if name == "Rup" && aim_chord { continue; }
+        if name == "Rleft" && aim_chord && (punch_pressed || punch_held) {
+            if punch_pressed { frame.press(name); } else { frame.hold(name); }
+        } else if key_pressed || tapped(button) { frame.press(name); }
+        else if key_held || held(button) { frame.hold(name); }
     }
 
-    // Rdown (KeyQ / Gamepad South)
-    let rdown_pressed = keyboard.just_pressed(KeyCode::KeyQ)
-        || gamepad_opt
-            .map(|g| g.just_pressed(GamepadButton::South))
-            .unwrap_or(false);
-    let rdown_held = keyboard.pressed(KeyCode::KeyQ)
-        || gamepad_opt
-            .map(|g| g.pressed(GamepadButton::South))
-            .unwrap_or(false);
-    if rdown_pressed {
-        frame.press("Rdown");
-    } else if rdown_held {
-        frame.hold("Rdown");
-    }
-
-    // Rleft (KeyE / LMB / Gamepad East)
-    let rleft_pressed = keyboard.just_pressed(KeyCode::KeyE)
-        || mouse.just_pressed(MouseButton::Left)
-        || gamepad_opt
-            .map(|g| g.just_pressed(GamepadButton::East))
-            .unwrap_or(false);
-    let rleft_held = keyboard.pressed(KeyCode::KeyE)
-        || mouse.pressed(MouseButton::Left)
-        || gamepad_opt
-            .map(|g| g.pressed(GamepadButton::East))
-            .unwrap_or(false);
-    if rleft_pressed {
-        frame.press("Rleft");
-    } else if rleft_held {
-        frame.hold("Rleft");
-    }
-
-    // Rright (RMB / Gamepad West)
-    let rright_pressed = mouse.just_pressed(MouseButton::Right)
-        || gamepad_opt
-            .map(|g| g.just_pressed(GamepadButton::West))
-            .unwrap_or(false);
-    let rright_held = mouse.pressed(MouseButton::Right)
-        || gamepad_opt
-            .map(|g| g.pressed(GamepadButton::West))
-            .unwrap_or(false);
-    if rright_pressed {
-        frame.press("Rright");
-    } else if rright_held {
-        frame.hold("Rright");
-    }
-
-    // L1 (Tab / Gamepad LeftTrigger2)
-    let l1_pressed = keyboard.just_pressed(KeyCode::Tab)
-        || gamepad_opt
-            .map(|g| g.just_pressed(GamepadButton::LeftTrigger2))
-            .unwrap_or(false);
-    let l1_held = keyboard.pressed(KeyCode::Tab)
-        || gamepad_opt
-            .map(|g| g.pressed(GamepadButton::LeftTrigger2))
-            .unwrap_or(false);
-    if l1_pressed {
-        frame.press("L1");
-    } else if l1_held {
-        frame.hold("L1");
-    }
-
-    // R3 (KeyV / KeyH / Gamepad RightThumb)
-    let r3_pressed = keyboard.just_pressed(KeyCode::KeyV)
-        || keyboard.just_pressed(KeyCode::KeyH)
-        || gamepad_opt
-            .map(|g| g.just_pressed(GamepadButton::RightThumb))
-            .unwrap_or(false);
-    let r3_held = keyboard.pressed(KeyCode::KeyV)
-        || keyboard.pressed(KeyCode::KeyH)
-        || gamepad_opt
-            .map(|g| g.pressed(GamepadButton::RightThumb))
-            .unwrap_or(false);
-    if r3_pressed {
-        frame.press("R3");
-    } else if r3_held {
-        frame.hold("R3");
-    }
-
-    // Crouch (R2)
-    let crouch_raw_pressed = keyboard.pressed(KeyCode::KeyC)
-        || gamepad_opt
-            .map(|g| g.pressed(GamepadButton::RightTrigger2))
-            .unwrap_or(false);
-    let crouch_raw_just_pressed = keyboard.just_pressed(KeyCode::KeyC)
-        || gamepad_opt
-            .map(|g| g.just_pressed(GamepadButton::RightTrigger2))
-            .unwrap_or(false);
+    let crouch_raw_pressed = key_hold(KeyCode::KeyC) || held(GamepadButton::RightTrigger2);
+    let crouch_raw_just_pressed = key_tap(KeyCode::KeyC) || tapped(GamepadButton::RightTrigger2);
     if pad_settings.crouch_button_is_toggle {
         if crouch_raw_just_pressed {
             *crouch_toggled = !*crouch_toggled;
@@ -332,14 +250,8 @@ pub fn pad_mapper_update_system(
     }
 
     // Block (L2)
-    let block_raw_pressed = keyboard.pressed(KeyCode::ShiftLeft)
-        || gamepad_opt
-            .map(|g| g.pressed(GamepadButton::LeftTrigger))
-            .unwrap_or(false);
-    let block_raw_just_pressed = keyboard.just_pressed(KeyCode::ShiftLeft)
-        || gamepad_opt
-            .map(|g| g.just_pressed(GamepadButton::LeftTrigger))
-            .unwrap_or(false);
+    let block_raw_pressed = key_hold(KeyCode::ShiftLeft) || held(GamepadButton::LeftTrigger2);
+    let block_raw_just_pressed = key_tap(KeyCode::ShiftLeft) || tapped(GamepadButton::LeftTrigger2);
     if pad_settings.block_button_is_hold {
         if block_raw_just_pressed {
             frame.press("L2");
@@ -360,16 +272,10 @@ pub fn pad_mapper_update_system(
     }
 
     // Fight Mode / Lock-On (R1)
-    let r1_raw_pressed = keyboard.pressed(KeyCode::ControlLeft)
-        || script.held(super::padscript::PAD_R1)
-        || gamepad_opt
-            .map(|g| g.pressed(GamepadButton::RightTrigger))
-            .unwrap_or(false);
-    let r1_raw_just_pressed = keyboard.just_pressed(KeyCode::ControlLeft)
-        || script.just_pressed(super::padscript::PAD_R1)
-        || gamepad_opt
-            .map(|g| g.just_pressed(GamepadButton::RightTrigger))
-            .unwrap_or(false);
+    let r1_raw_pressed = !pickup && (key_hold(KeyCode::ControlLeft) || script.held(super::padscript::PAD_R1)
+        || held(GamepadButton::RightTrigger));
+    let r1_raw_just_pressed = !pickup && (key_tap(KeyCode::ControlLeft) || script.just_pressed(super::padscript::PAD_R1)
+        || tapped(GamepadButton::RightTrigger));
 
     let lock_on_active = if pad_settings.lock_on_button_is_toggle {
         if r1_raw_just_pressed {
@@ -402,22 +308,22 @@ pub fn pad_mapper_update_system(
 
     // ── Keyboard Movement analogs ──────────────────────────────────────────
 
-    let mut fwd = if keyboard.pressed(KeyCode::KeyW) {
+    let mut fwd = if key_hold(KeyCode::KeyW) {
         1.0_f32
     } else {
         0.0
     };
-    let mut back = if keyboard.pressed(KeyCode::KeyS) {
+    let mut back = if key_hold(KeyCode::KeyS) {
         1.0_f32
     } else {
         0.0
     };
-    let mut left = if keyboard.pressed(KeyCode::KeyA) {
+    let mut left = if key_hold(KeyCode::KeyA) {
         1.0_f32
     } else {
         0.0
     };
-    let mut right = if keyboard.pressed(KeyCode::KeyD) {
+    let mut right = if key_hold(KeyCode::KeyD) {
         1.0_f32
     } else {
         0.0
@@ -454,10 +360,8 @@ pub fn pad_mapper_update_system(
     // ── Gamepad stick analogs (merges on top, respects threshold) ─────────
 
     if let Some(gamepad) = gamepad_opt {
-        let lx = gamepad.get(GamepadAxis::LeftStickX).unwrap_or(0.0);
-        let ly = gamepad.get(GamepadAxis::LeftStickY).unwrap_or(0.0);
-        let rx = gamepad.get(GamepadAxis::RightStickX).unwrap_or(0.0);
-        let ry = gamepad.get(GamepadAxis::RightStickY).unwrap_or(0.0);
+        let Vec2 { x: lx, y: ly } = sticks.left(gamepad);
+        let Vec2 { x: rx, y: ry } = sticks.right(gamepad);
         let thresh = pad_settings.threshold;
 
         let gfwd = if ly > thresh { ly } else { 0.0 };
@@ -824,6 +728,7 @@ pub fn player_movement_system(
         ),
         With<Player>,
     >,
+    reticles: Query<&crate::combat::components::ReticleComponent>,
     camera_query: Query<
         &Transform,
         (
@@ -842,7 +747,7 @@ pub fn player_movement_system(
     for (
         entity,
         input,
-        transform,
+        mut transform,
         mut velocity,
         mut fighter,
         fsm_opt,
@@ -904,6 +809,14 @@ pub fn player_movement_system(
         // Fight mode / lock-on (R1) strafes and back-pedals with the heading
         // held, like blocking (rb bhPad::UpdateFightMode: throttle =
         // character-relative forward, sideStep = character-relative x, yaw 0).
+        if input.targeting_modifier
+            && let Ok(reticle) = reticles.get(entity)
+            && reticle.is_active
+            && let Some(direction) = (reticle.target_point-transform.translation).with_y(0.0).try_normalize()
+        {
+            fighter.facing = direction;
+            transform.rotation = Quat::from_rotation_y(direction.x.atan2(direction.z));
+        }
         let strafe_mode = input.blocking || input.targeting_modifier;
 
         if input.movement.length_squared() < 0.001 {
@@ -949,24 +862,8 @@ pub fn player_movement_system(
             let xz_fwd = Vec3::new(cam_fwd.x, 0.0, cam_fwd.z).normalize_or_zero();
             let xz_right = Vec3::new(cam_right.x, 0.0, cam_right.z).normalize_or_zero();
 
-            if input.movement.y < -0.1 {
-                // W
-                travel += xz_fwd;
-            }
-            if input.movement.y > 0.1 {
-                // S
-                travel -= xz_fwd;
-            }
-            if input.movement.x > 0.1 {
-                // A
-                travel -= xz_right;
-            }
-            if input.movement.x < -0.1 {
-                // D
-                travel += xz_right;
-            }
-
-            travel = travel.normalize_or_zero();
+            travel = (-input.movement.y * xz_fwd - input.movement.x * xz_right)
+                .normalize_or_zero();
 
             // Skip locomotion turning while committed to a one-shot
             // (attack/react/grapple) — those write `Fighter.facing` directly and
@@ -1031,29 +928,21 @@ pub fn player_weapon_toggle_system(
         Option<&crate::inventory::components::Inventory>,
     ), With<Player>>,
 ) {
-    if pad_mapper.get("PADCMD_WEAPON_DRAW") > 0.0 {
-        for (entity, ap, inv_opt) in &query {
-            // Check if player has a weapon equipped
-            let has_weapon = inv_opt
-                .map(|inv| inv.current_weapon.is_some())
-                .unwrap_or(false);
-            if has_weapon {
-                if ap.is_weapon_drawn() {
-                    end_writer.write(crate::animator::EndActionMessage {
-                        entity,
-                        action: crate::animator::MainAction::DrawWeapon,
-                        subaction: crate::animator::components::sub_state_0::DRAWWEAPON_NO_TGT,
-                    });
-                    info!("PADCMD_WEAPON_DRAW: Requesting holster (EndAction DrawWeapon)");
-                } else {
-                    start_writer.write(crate::animator::StartActionMessage {
-                        entity,
-                        action: crate::animator::MainAction::DrawWeapon,
-                        substate: crate::animator::components::sub_state_0::DRAWWEAPON_NO_TGT,
-                    });
-                    info!("PADCMD_WEAPON_DRAW: Requesting draw (StartAction DrawWeapon)");
-                }
-            }
+    let toggle = pad_mapper.get("PADCMD_WEAPON_DRAW") > 0.0;
+    let aim = pad_mapper.get("PADCMD_WEAPON_LOCKON") > 0.0;
+    for (entity, ap, inventory) in &query {
+        let Some(slot) = inventory.and_then(|inv| inv.current_weapon_slot()) else {continue};
+        if toggle && ap.is_weapon_drawn() {
+            end_writer.write(crate::animator::EndActionMessage {
+                entity, action: crate::animator::MainAction::DrawWeapon,
+                subaction: crate::animator::components::sub_state_0::DRAWWEAPON_NO_TGT,
+            });
+        } else if (toggle || (aim && slot.ty.weapon_type_name.eq_ignore_ascii_case("Pistol")))
+            && !ap.is_weapon_drawn() {
+            start_writer.write(crate::animator::StartActionMessage {
+                entity, action: crate::animator::MainAction::DrawWeapon,
+                substate: crate::animator::components::sub_state_0::DRAWWEAPON_NO_TGT,
+            });
         }
     }
 }

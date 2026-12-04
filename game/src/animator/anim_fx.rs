@@ -226,6 +226,8 @@ pub fn anim_fx_system(
             }
             for fx_name in &entry.fx_names {
                 commands.trigger(SpawnFx {
+                    blast_front: None,
+                    rotation: Quat::IDENTITY,
                     name: fx_name.clone(),
                     at: Some(tf.translation),
                     parent: Some(entity),

@@ -776,8 +776,20 @@ impl Compiler {
                 Stmt::At(x, y)
             }
             TokenCode::DrawText => {
-                self.advance();
-                Stmt::DrawText(self.parse_expr())
+                let line = self.advance().line;
+                let text = self.parse_expr();
+                let position = (self.peek().line == line && self.skip_if(TokenCode::At)).then(|| {
+                    let x = self.parse_expr();
+                    self.skip_if(TokenCode::Comma);
+                    [x, self.parse_expr()]
+                });
+                let color = (self.peek().line == line && self.skip_if(TokenCode::Color)).then(|| {
+                    std::array::from_fn(|i| {
+                        if i != 0 { self.skip_if(TokenCode::Comma); }
+                        self.parse_expr()
+                    })
+                });
+                Stmt::DrawText { text, position, color }
             }
             TokenCode::Color => {
                 // `color R,G,B,A` — sets the current debug-draw color.
@@ -807,14 +819,8 @@ impl Compiler {
                 Stmt::Normalize { var }
             }
             TokenCode::SetHud => {
-                // `sethud <value>`.  HUD
-                // rendering isn't wired yet; consume the arg.
                 self.advance();
-                let arg = self.parse_expr();
-                Stmt::Unimplemented {
-                    command: "sethud".to_string(),
-                    args: vec![arg],
-                }
+                Stmt::SetHud { args: vec![self.parse_expr()] }
             }
             TokenCode::SetFogRange => {
                 // `setFogRange <a> <b> <c>` three numeric args.
@@ -2485,6 +2491,15 @@ fn is_command_start(code: TokenCode) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawtext_keeps_its_own_position_and_color() {
+        let file = Compiler::compile("Script Test\nbegin\nsequence\ndrawtext \"Statue Health\" at 0.02,0.02 color 80,255,0,255\ndrawtext \"next\"\nend").unwrap();
+        assert!(matches!(&file.scripts[0].sequence[..], [
+            Stmt::DrawText { position: Some(_), color: Some(_), .. },
+            Stmt::DrawText { position: None, color: None, .. }
+        ]));
+    }
 
     #[test]
     fn vector_literal_with_plus() {

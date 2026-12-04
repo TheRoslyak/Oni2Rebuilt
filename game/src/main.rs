@@ -156,15 +156,10 @@ fn main() {
     let formation_mode = args.iter().any(|a| a == "--formation");
     let diagnostics_mode = args.iter().any(|a| a == "--diagnostics");
     let fog_enabled = args.iter().any(|a| a == "--fog");
-    // `--ogmenu` opts into the in-progress `rbfrontend.ui` page graph
-    // (Rockstar/Angel/Oni2 intros → Main Menu → Choose Level).  It's
-    // not yet polished enough to be the default — without this flag
-    // the game boots into the dev test-layout picker (the former
-    // `--testlayout`-only behaviour).  `--testlayout` is kept as a
-    // no-op alias so existing scripts keep working.
+    // Keep the experimental frontend and the direct level picker available by flag.
     let ogmenu_mode = args.iter().any(|a| a == "--ogmenu");
     let testsound_mode = args.iter().any(|a| a == "--testsound" || a == "--soundtest");
-    let _testlayout_alias = args.iter().any(|a| a == "--testlayout");
+    let testlayout_alias = args.iter().any(|a| a == "--testlayout");
 
     // --- VFS setup ---
     let mut multi_vfs = vfs::MultiVfs::new();
@@ -281,7 +276,7 @@ fn main() {
     // --- Scene entry points ---
     app.add_systems(
         OnEnter(AppState::InGame),
-        setup_scene.run_if(
+        setup_scene.run_if(menu::pause::starting_level).run_if(
             not(resource_exists::<TestAnimMode>)
                 .and(not(resource_exists::<FormationMode>))
                 .and(not(resource_exists::<oni2_loader::TestEntityMode>)),
@@ -340,9 +335,12 @@ fn main() {
         app.insert_state(AppState::FrontEnd);
     } else if testsound_mode {
         app.insert_state(AppState::SoundMenu);
+    } else if testlayout_alias {
+        app.insert_state(AppState::Menu);
     } else {
-        // Default: dev test-layout picker (`AppState::Menu` is now
-        // the `#[default]` variant).
+        #[cfg(not(feature = "intro_videos"))]
+        app.insert_state(AppState::Title);
+        #[cfg(feature = "intro_videos")]
         app.init_state::<AppState>();
     }
 
@@ -540,7 +538,6 @@ fn setup_scene(
             focus_actor: player_id,
             ..default()
         },
-        crt_post::CrtSettings::ps2_crt(),
     ));
 }
 

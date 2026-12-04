@@ -274,6 +274,8 @@ pub struct Oni2AnimState {
     pub current_frame: Vec<f32>,
     /// Currently playing animation ID for efficient comparison
     pub current_anim_id: Option<AnimId>,
+    /// Distinguishes two plays of the same animation for one-shot fire markers.
+    pub playback_serial: u64,
     /// The anim ID that was playing JUST BEFORE the most recent `play_id`
     /// call — historical signal only.  Do NOT use `current != previous` to
     /// detect a transition: that comparison stays TRUE for the entire
@@ -347,6 +349,7 @@ impl Default for Oni2AnimState {
             base_rotation: Quat::IDENTITY,
             current_frame: vec![],
             current_anim_id: None,
+            playback_serial: 0,
             previous_anim_id: None,
             anim_just_started: false,
             root_motion_just_started: false,
@@ -496,6 +499,7 @@ impl Oni2AnimLibrary {
             state.last_rendered_time = -1.0; // force rebuild
             state.previous_anim_id = state.current_anim_id;
             state.current_anim_id = Some(id);
+            state.playback_serial = state.playback_serial.wrapping_add(1);
             // Set the one-shot transition edge so consumer systems see a
             // single-tick pulse this frame.  `reset_anim_transition_edges`
             // clears it at the end of the frame.

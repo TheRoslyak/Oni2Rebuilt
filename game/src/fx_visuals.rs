@@ -61,7 +61,8 @@ fn get_or_load_flash_texture(
         return Some(h.clone());
     }
     let (h, _) =
-        crate::oni2_loader::parsers::texture::load_texture("texture", "daisyalpha", images)?;
+        crate::oni2_loader::parsers::texture::load_texture("Entity/GunFx", "daisyalpha", images)
+            .or_else(||crate::oni2_loader::parsers::texture::load_texture("texture","daisyalpha",images))?;
     cache.0 = Some(h.clone());
     Some(h)
 }

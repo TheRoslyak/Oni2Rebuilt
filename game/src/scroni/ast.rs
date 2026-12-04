@@ -468,7 +468,11 @@ pub enum Stmt {
     /// `at <expr> <expr>`
     At(Expr, Expr),
     /// `drawtext <expr>`
-    DrawText(Expr),
+    DrawText {
+        text: Expr,
+        position: Option<[Expr; 2]>,
+        color: Option<[Expr; 4]>,
+    },
     /// `color R,G,B,A` — sets current debug-draw color.  Used by drawtext
     /// lines in debug/legacy scripts (e.g. `drawtext "..." at x,y color
     /// r,g,b,a`) where `at` and `color` are separate statements sharing

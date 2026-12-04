@@ -125,6 +125,9 @@ pub fn scroni_sys_event_observer(
     }
 
     match ev {
+        ScrOniSysEvent::SetHud(visible) => {
+            commands.insert_resource(crate::hud::HudVisible(visible));
+        }
         ScrOniSysEvent::SetFullScreenColor { color, duration } => {
             let start_color = screen_fade
                 .as_ref()
@@ -139,47 +142,30 @@ pub fn scroni_sys_event_observer(
             });
         }
         ScrOniSysEvent::MakeExplosion {
-            script_entity,
+            script_entity: _,
             name,
-            orientation: _,
+            orientation,
             at,
         } => {
             info!("MakeExplosion requested: {} at {:?}", name, at);
             if let Some(def) = explosion_registry.explosions.get(&name.to_lowercase()) {
-                let position = Vec3::new(at[0], at[1], at[2]);
-
+                use crate::oni2_loader::utils::space::{to_bevy_space_pos, to_bevy_space_rot_rad};
+                let rotation = to_bevy_space_rot_rad(Vec3::from_array(orientation) * std::f32::consts::PI / 180.0);
+                let position = to_bevy_space_pos(at);
+                let duration = def.fx.iter().map(|fx| fx.delay).fold(0.0, f32::max)
+                    .max(def.ellipsoid.as_ref().map_or(0.0, |shape| shape.blast_duration))
+                    .max(def.r#box.as_ref().map_or(0.0, |shape| shape.blast_duration));
                 commands.spawn((
                     crate::explosion::ActiveExplosion {
-                        name: name.clone(),
+                        name: name.to_lowercase(),
                         at: position,
+                        rotation,
+                        hit: Default::default(),
                         timer: 0.0,
-                        blast_duration: def
-                            .ellipsoid
-                            .as_ref()
-                            .map(|e| e.blast_duration)
-                            .unwrap_or(1.0),
-                        spawn_source: script_entity, // Store who requested it
+                        blast_duration: duration,
                     },
-                    Transform::from_translation(position),
-                    GlobalTransform::default(),
+                    crate::menu::InGameEntity,
                 ));
-
-                for fx in &def.fx {
-                    if fx.delay <= 0.0 {
-                        commands.trigger(crate::fx_system::SpawnFx {
-                            name: fx.fx_type.clone(),
-                            at: Some(position),
-                            parent: None,
-                            start_active: true,
-                        });
-
-                        commands.trigger(crate::fx_system::PlaySound {
-                            script_entity,
-                            actor: None,
-                            name: fx.fx_type.clone(),
-                        });
-                    }
-                }
             } else {
                 warn!("MakeExplosion {} not found in ExplosionRegistry", name);
             }
@@ -192,10 +178,11 @@ pub fn scroni_sys_event_observer(
             scroni_text_state.current_x = x;
             scroni_text_state.current_y = y;
         }
-        ScrOniSysEvent::DrawText(text) => {
+        ScrOniSysEvent::TextColor(color) => scroni_text_state.color = Some(color),
+        ScrOniSysEvent::DrawText(text, position, color) => {
             // Coordinate system is top-left based, so (0.5, 0.5) is center.
-            let px = scroni_text_state.current_x * 100.0;
-            let py = scroni_text_state.current_y * 100.0;
+            let [x, y] = position.unwrap_or([scroni_text_state.current_x, scroni_text_state.current_y]);
+            let [r, g, b, a] = color.or(scroni_text_state.color).unwrap_or([255; 4]);
 
             commands.spawn((
                 Text::new(text),
@@ -203,11 +190,11 @@ pub fn scroni_sys_event_observer(
                     font_size: 24.0,
                     ..default()
                 },
-                TextColor(Color::WHITE),
+                TextColor(Color::srgba_u8(r, g, b, a)),
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Percent(px),
-                    top: Val::Percent(py),
+                    left: Val::Percent(x * 100.0),
+                    top: Val::Percent(y * 100.0),
                     ..default()
                 },
                 crate::menu::InGameEntity,
@@ -630,6 +617,8 @@ pub fn scroni_sys_event_observer(
             at,
         } => {
             commands.trigger(crate::fx_system::SpawnFx {
+                blast_front: None,
+                rotation: Quat::IDENTITY,
                 name,
                 at,
                 parent: Some(script_entity),
@@ -1134,6 +1123,7 @@ pub fn scroni_sys_event_observer(
         }
         ScrOniSysEvent::PlayerTaskFailure => {
             info!("VM: PlayerTaskFailure");
+            commands.trigger(crate::menu::pause::MissionFailed);
         }
         // Music / cutscene audio are owned by the rbaudio manager and
         // handled by `crate::rbaudio::scroni_audio_observer` (a separate

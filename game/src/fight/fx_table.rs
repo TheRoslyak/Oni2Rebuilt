@@ -128,6 +128,8 @@ impl FxSet {
         );
         if let Some(fx_name) = &self.impact_fx {
             commands.trigger(SpawnFx {
+                blast_front: None,
+                rotation: Quat::IDENTITY,
                 name: fx_name.clone(),
                 at,
                 parent,

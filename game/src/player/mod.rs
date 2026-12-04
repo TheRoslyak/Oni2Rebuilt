@@ -9,6 +9,7 @@
 pub mod bundles;
 pub mod components;
 pub mod padscript;
+pub mod sticks;
 pub mod systems;
 
 pub use bundles::PlayerIdentityBundle;
@@ -25,6 +26,9 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<components::MenuTransitionInputCushion>()
             .insert_resource(padscript::PadScript::load_from_args())
+            .init_resource::<sticks::StickSettings>()
+            .insert_resource(sticks::ProfileFile::from_args())
+            .add_systems(PreUpdate, sticks::refresh.after(bevy::input::InputSystems))
             .add_systems(
                 Update,
                 (
@@ -33,6 +37,7 @@ impl Plugin for PlayerPlugin {
                     // 1. Raw hardware → InputState (movement physics path)
                     systems::keyboard_input_system,
                     systems::gamepad_input_system,
+                    crate::inventory::systems::player_pickup_input_system.before(crate::inventory::systems::pickup_system),
                     // 2. Raw hardware → RawInputFrame → PadMapper (FSM / attack path)
                     systems::pad_mapper_update_system,
                     systems::player_weapon_toggle_system,

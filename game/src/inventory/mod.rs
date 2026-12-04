@@ -41,7 +41,6 @@ impl Plugin for InventoryPlugin {
             // --- Resources ---
             .init_resource::<WeaponItemRegistry>()
             .init_resource::<ItemRegistry>()
-            .init_resource::<pickup_fx::PickupIndicatorMesh>()
             // --- Messages (inbound) ---
             .add_message::<AddWeaponByNameMessage>()
             .add_message::<AddItemByNameMessage>()
@@ -88,13 +87,12 @@ impl Plugin for InventoryPlugin {
                     systems::add_item_system,
                     systems::delete_weapon_system,
                     systems::delete_item_system,
-                    systems::drop_weapon_system,
-                    systems::drop_item_system,
+                    systems::drop_weapon_system.before(crate::combat::systems::death_cleanup_system),
+                    systems::drop_item_system.before(crate::combat::systems::death_cleanup_system),
                     systems::drop_all_system
                         .before(systems::drop_weapon_system)
                         .before(systems::drop_item_system),
                     systems::use_item_system,
-                    systems::player_auto_pickup_system.before(systems::pickup_system),
                     systems::pickup_system
                         .before(systems::add_weapon_system)
                         .before(systems::add_item_system),
@@ -106,7 +104,7 @@ impl Plugin for InventoryPlugin {
                     systems::inventory_forward_fire_system,
                     systems::scheduled_stop_firing_system
                         .before(systems::inventory_forward_fire_system),
-                    systems::drop_on_death_system.before(systems::drop_all_system),
+                    systems::drop_on_death_system.after(crate::combat::systems::death_system).before(systems::drop_all_system),
                     pickup_fx::pickup_physics_system,
                 )
                     .run_if(in_state(AppState::InGame)),
@@ -114,8 +112,7 @@ impl Plugin for InventoryPlugin {
             .add_systems(
                 Update,
                 (
-                    pickup_fx::attach_pickup_indicator_system,
-                    pickup_fx::animate_pickup_indicator_system,
+                    pickup_fx::attach_item_model,
                 )
                     .run_if(in_state(AppState::InGame)),
             );

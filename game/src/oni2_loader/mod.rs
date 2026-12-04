@@ -223,7 +223,7 @@ impl Plugin for Oni2LoaderPlugin {
             // InGameEntity tag.
             .add_systems(
                 OnExit(AppState::InGame),
-                environment::reset_debug_light_grid_on_exit,
+                environment::reset_debug_light_grid_on_exit.run_if(crate::menu::pause::leaving_level),
             )
             .add_systems(
                 Update,

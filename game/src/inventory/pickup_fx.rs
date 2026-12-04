@@ -1,30 +1,4 @@
-/*
- * inventory/pickup_fx.rs — ballistic toss + ground-snap + rotating
- * indicator for dropped pickups.
- *
- * Two interlocked subsystems:
- *
- *   1. PickupBallistic — a per-pickup velocity carrier.  When
- *      drop_{weapon,item}_system spawns a Pickup, it attaches this
- *      with a randomized direction (X/Z fully random in -1..1, Y
- *      biased 0.85..0.95 upward, normalized and scaled).  Each
- *      FixedUpdate `pickup_physics_system` applies gravity, advances
- *      Transform, and raycasts straight down; when the pickup hits
- *      ground it is snapped to the surface, the velocity is zeroed,
- *      and the component is removed (the pickup is then idle until
- *      consumed).  Mirrors the legacy SpawnPickup launch.
- *
- *   2. PickupIndicator — a child quad spawned alongside every
- *      Pickup that hasn't already been visually decorated.  It floats
- *      a fixed local offset above the pickup and spins around its
- *      local Y axis at a constant rate.  Mirrors the legacy
- *      indicator's rotating-billboard hover (raycast ground snap +
- *      camera-facing quad); we keep it simpler by sticking to a
- *      world-up quad and a fixed local offset, since the pickup
- *      already lands flush on the surface.
- *
- * Both halves are gated by InventoryPlugin's AppState::InGame.
- */
+//! Ballistic movement and template models for dropped inventory.
 use bevy::prelude::*;
 
 use super::components::Pickup;
@@ -41,24 +15,6 @@ const PICKUP_GRAVITY: f32 = 9.81;
 
 /// Maximum downward ray length when probing for landing surface.
 const PICKUP_GROUND_PROBE: f32 = 50.0;
-
-/// Local-space hover offset of the indicator above the pickup origin.
-const INDICATOR_HOVER_OFFSET: f32 = 0.45;
-
-/// Indicator quad side length (uniform scale on the X/Z plane).
-const INDICATOR_SIZE: f32 = 0.6;
-
-/// Radians/sec the indicator spins about its local +Y axis.  Matches
-/// the legacy `m_RotationRate` default of ~2.0.
-const INDICATOR_ROTATION_RATE: f32 = 2.0;
-
-/// Tint used for weapon pickups.  Cool blue, lifted from the legacy
-/// indicator default color.
-const INDICATOR_WEAPON_COLOR: Color = Color::srgba(0.35, 0.55, 1.0, 0.55);
-
-/// Tint used for consumable item pickups.  Warm green to visually
-/// separate from weapons at a glance.
-const INDICATOR_ITEM_COLOR: Color = Color::srgba(0.45, 1.0, 0.55, 0.55);
 
 /// Airborne pickup carrier.  Inserted by drop_{weapon,item}_system
 /// at spawn time; removed by `pickup_physics_system` when the item
@@ -87,33 +43,6 @@ impl PickupBallistic {
     }
 }
 
-/// Marker on the child entity that owns the indicator quad mesh.
-/// Used both to recognize already-decorated pickups (so we don't
-/// re-attach a second indicator) and as the query target for the
-/// per-frame spin system.
-#[derive(Component, Debug, Clone, Copy)]
-pub struct PickupIndicator;
-
-/// Cached unit-disk mesh shared by every indicator instance.  Built
-/// lazily on first attach to avoid creating it before the asset
-/// servers exist.
-#[derive(Resource, Default)]
-pub struct PickupIndicatorMesh(pub Option<Handle<Mesh>>);
-
-fn get_or_create_indicator_mesh(
-    cached: &mut PickupIndicatorMesh,
-    meshes: &mut Assets<Mesh>,
-) -> Handle<Mesh> {
-    if let Some(h) = &cached.0 {
-        return h.clone();
-    }
-    // Flat disk in the local XZ plane (normal = +Y), so the default
-    // child rotation already lays it horizontal above the pickup.
-    let h = meshes.add(Mesh::from(Circle::new(INDICATOR_SIZE * 0.5)));
-    cached.0 = Some(h.clone());
-    h
-}
-
 /// Integrate ballistic pickups one FixedUpdate step.  Applies
 /// gravity, advances Transform, then casts a downward ray to
 /// detect the landing surface.  When the integrated position would
@@ -124,6 +53,7 @@ pub fn pickup_physics_system(
     mut commands: Commands,
     mut query: Query<(Entity, &mut Transform, &mut PickupBallistic)>,
     spatial: avian3d::prelude::SpatialQuery,
+    sensors: Query<(), With<avian3d::prelude::Sensor>>,
 ) {
     let dt = time.delta_secs();
     if dt <= 0.0 {
@@ -142,13 +72,14 @@ pub fn pickup_physics_system(
         // ground beneath the arc.  Excluding the pickup itself
         // matters once we add it as a physics body in the future;
         // it's a harmless no-op today.
-        let filter = avian3d::prelude::SpatialQueryFilter::from_excluded_entities([entity]);
-        let ground_hit = spatial.cast_ray(
+        let filter = avian3d::prelude::SpatialQueryFilter::from_mask(crate::combat::bundles::GameLayer::Default).with_excluded_entities([entity]);
+        let ground_hit = spatial.cast_ray_predicate(
             start + Vec3::Y * 0.05,
             Dir3::NEG_Y,
             PICKUP_GROUND_PROBE,
             true,
             &filter,
+            &|other| !sensors.contains(other),
         );
 
         if let Some(hit) = ground_hit {
@@ -165,56 +96,46 @@ pub fn pickup_physics_system(
     }
 }
 
-/// Attach a spinning indicator child quad to any Pickup that doesn't
-/// already have one.  Runs on Update because the child mesh isn't
-/// physics-critical and we want it visible as soon as a pickup is
-/// in the world.
-pub fn attach_pickup_indicator_system(
+/// Dropped consumables use the EntityType from their PS2 pickup template.
+pub fn attach_item_model(
     mut commands: Commands,
-    mut cached_mesh: ResMut<PickupIndicatorMesh>,
+    pickups: Query<(Entity, &Pickup), Added<Pickup>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    pickups: Query<(Entity, &Pickup), Added<Pickup>>,
+    mut env_materials: ResMut<Assets<crate::env_reflect_material::EnvReflectMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut bindposes: ResMut<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    mut entities: ResMut<crate::oni2_loader::registries::EntityLibrary>,
+    mut anims: ResMut<crate::oni2_loader::registries::AnimRegistry>,
 ) {
-    for (pickup_entity, pickup) in &pickups {
-        let mesh = get_or_create_indicator_mesh(&mut cached_mesh, &mut meshes);
-        let color = match pickup {
-            Pickup::Weapon { .. } => INDICATOR_WEAPON_COLOR,
-            Pickup::Item { .. } => INDICATOR_ITEM_COLOR,
+    for (entity, pickup) in &pickups {
+        let Pickup::Item { ty, .. } = pickup else {
+            continue;
         };
-        let material = materials.add(StandardMaterial {
-            base_color: color,
-            alpha_mode: AlphaMode::Blend,
-            unlit: true,
-            cull_mode: None,
-            double_sided: true,
-            ..default()
-        });
-
-        commands.spawn((
-            Name::new("PickupIndicator"),
-            Mesh3d(mesh),
-            MeshMaterial3d(material),
-            Transform::from_translation(Vec3::Y * INDICATOR_HOVER_OFFSET),
-            Visibility::Visible,
-            bevy::light::NotShadowCaster,
-            bevy::light::NotShadowReceiver,
-            ChildOf(pickup_entity),
-            PickupIndicator,
-        ));
-    }
-}
-
-/// Spin every indicator about its local +Y axis at a constant rate.
-/// The mesh is laid flat (normal +Y) so this gives the classic
-/// hovering, rotating disk look above the pickup.
-pub fn animate_pickup_indicator_system(
-    time: Res<Time>,
-    mut indicators: Query<&mut Transform, With<PickupIndicator>>,
-) {
-    let dt = time.delta_secs();
-    let step = Quat::from_rotation_y(INDICATOR_ROTATION_RATE * dt);
-    for mut tf in &mut indicators {
-        tf.rotation = step * tf.rotation;
+        let Some(template) = &ty.base.spawn_template else {
+            continue;
+        };
+        let filename = format!("{}.xml", template.trim_end_matches(".xml"));
+        let Some(actor) = crate::oni2_loader::parsers::actor_xml::parse_actor_xml(
+            "template", &filename, "template",
+        ) else {
+            continue;
+        };
+        if let Some(model) = crate::oni2_loader::spawn::spawn_oni2_entity(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &mut env_materials,
+            &mut images,
+            &mut bindposes,
+            &mut entities,
+            &mut anims,
+            &format!("Entity/{}", actor.entity_type),
+            Vec3::ZERO,
+            &ty.base.name,
+        ) {
+            commands.entity(entity).add_child(model);
+            super::systems::strip_model_colliders(&mut commands, model);
+        }
     }
 }

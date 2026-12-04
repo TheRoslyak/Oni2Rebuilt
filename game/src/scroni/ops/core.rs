@@ -816,20 +816,16 @@ pub fn exec(ctx: &mut OpsCtx, stmt: &Stmt) -> bool {
             ctx.sys_request(SysRequest::At(x, y));
             true
         }
-        Stmt::DrawText(text_expr) => {
-            let text = ctx.eval_string(text_expr);
-            ctx.sys_request(SysRequest::DrawText(text));
+        Stmt::DrawText { text, position, color } => {
+            let text = ctx.eval_string(text);
+            let xy = position.as_ref().map(|[x, y]| [ctx.eval_float(x), ctx.eval_float(y)]);
+            let rgba = color.as_ref().map(|channels| channels.each_ref().map(|v| ctx.eval_float(v).clamp(0.0, 255.0) as u8));
+            ctx.sys_request(SysRequest::DrawText(text, xy, rgba));
             true
         }
         Stmt::Color { r, g, b, a } => {
-            // Debug-draw color for drawtext lines — values are consumed
-            // so the script actually exercises them (per user: "respect
-            // the values, not just eat them").  Rendering isn't wired yet,
-            // so we only eval + bounds-check into 0..=255.
-            let _r = (ctx.eval_float(r).clamp(0.0, 255.0)) as u8;
-            let _g = (ctx.eval_float(g).clamp(0.0, 255.0)) as u8;
-            let _b = (ctx.eval_float(b).clamp(0.0, 255.0)) as u8;
-            let _a = (ctx.eval_float(a).clamp(0.0, 255.0)) as u8;
+            let rgba = [r, g, b, a].map(|v| ctx.eval_float(v).clamp(0.0, 255.0) as u8);
+            ctx.sys_request(SysRequest::TextColor(rgba));
             true
         }
         Stmt::TextureMovie {
@@ -857,6 +853,13 @@ pub fn exec(ctx: &mut OpsCtx, stmt: &Stmt) -> bool {
                 let name = ctx.eval_string(name_expr);
                 let val = ctx.eval_float(val_expr);
                 ctx.sys_request(SysRequest::SetShaderLocal { name, val });
+            }
+            true
+        }
+        Stmt::SetHud { args } => {
+            if let Some(value) = args.first() {
+                let visible = ctx.eval_bool(value);
+                ctx.sys_request(SysRequest::SetHud(visible));
             }
             true
         }

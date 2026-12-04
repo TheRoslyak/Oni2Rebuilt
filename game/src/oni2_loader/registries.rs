@@ -370,7 +370,7 @@ pub fn load_global_explosions(mut reg: ResMut<ExplosionRegistry>) {
     if let Ok(text) = vfs::read_to_string("Settings", "rb.expl") {
         let explosions = parse_expl(&text);
         for ex in explosions {
-            reg.explosions.insert(ex.name.clone(), ex);
+            reg.explosions.insert(ex.name.to_lowercase(), ex);
         }
     } else {
         warn!("Could not find Settings/rb.expl in VFS!");

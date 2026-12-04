@@ -1595,6 +1595,23 @@ pub fn spawn_layout_actor(
             }
         }
 
+        if !actor.is_creature && actor.inventory_can_be_picked_up == Some(true) {
+            let weapon = actor.weapon_string.clone();
+            let item = actor.item_string.clone();
+            assets.commands.queue(move |world: &mut World| {
+                use crate::inventory::components::{ItemRegistry, Pickup, WeaponItemRegistry};
+                let pickup = weapon.as_deref()
+                    .and_then(|n| world.resource::<WeaponItemRegistry>().get(n).cloned())
+                    .map(|ty| Pickup::Weapon { ammo: ty.initial_ammo, ty })
+                    .or_else(|| item.as_deref()
+                        .and_then(|n| world.resource::<ItemRegistry>().get(n).cloned())
+                        .map(|ty| Pickup::Item { ty, quantity: 1 }));
+                if let Some(pickup) = pickup && let Ok(mut prop) = world.get_entity_mut(entity) {
+                    prop.insert(pickup);
+                }
+            });
+        }
+
         // Attach BroadcastTrigger if present
         if let Some(radius) = actor.broadcast_radius {
             assets
@@ -2029,30 +2046,22 @@ fn load_layout_lights(
             DirectionalLight {
                 illuminance: 20_000.0,
                 shadows_enabled: true,
-                color: Color::srgb(env.light_color[0], env.light_color[1], env.light_color[2]),
+                color: Color::linear_rgb(env.light_color[0], env.light_color[1], env.light_color[2]),
                 ..default()
             },
-            Transform::from_xyz(
-                env.light_direction.x,
-                env.light_direction.y,
-                env.light_direction.z,
-            )
-            .looking_at(Vec3::ZERO, Vec3::Y),
+            Transform::IDENTITY.looking_to(env.light_direction, Vec3::Y),
             InGameEntity,
         ));
 
-        commands.spawn((
-            AmbientLight {
-                color: Color::srgb(
-                    env.ambient_color[0],
-                    env.ambient_color[1],
-                    env.ambient_color[2],
-                ),
-                brightness: 800.0,
-                ..default()
-            },
-            InGameEntity,
-        ));
+        commands.insert_resource(GlobalAmbientLight {
+            color: Color::linear_rgb(
+                env.ambient_color[0],
+                env.ambient_color[1],
+                env.ambient_color[2],
+            ),
+            brightness: 800.0,
+            ..default()
+        });
 
         // Apply fog from environment file
         if env.fog_end > env.fog_start {
@@ -2092,19 +2101,16 @@ fn load_layout_lights(
                         color,
                         ..default()
                     },
-                    Transform::from_translation(dir * 100.0).looking_at(Vec3::ZERO, Vec3::Y),
+                    Transform::IDENTITY.looking_to(dir, Vec3::Y),
                     InGameEntity,
                 ));
             } else {
                 // Third light is ambient fill
-                commands.spawn((
-                    AmbientLight {
-                        color,
-                        brightness: 800.0,
-                        ..default()
-                    },
-                    InGameEntity,
-                ));
+                commands.insert_resource(GlobalAmbientLight {
+                    color,
+                    brightness: 800.0,
+                    ..default()
+                });
             }
         }
 
@@ -2269,15 +2275,11 @@ fn load_layout_lights(
             "ambient" => {
                 if env.is_none() && fog_data.is_none() {
                     let brightness = light.intensity * 2.0;
-                    commands.spawn((
-                        AmbientLight {
-                            color,
-                            brightness,
-                            ..default()
-                        },
-                        InGameEntity,
-                        Name::new(light.name.clone()),
-                    ));
+                    commands.insert_resource(GlobalAmbientLight {
+                        color,
+                        brightness,
+                        ..default()
+                    });
                 }
                 ambient_count += 1;
             }
@@ -2304,14 +2306,11 @@ fn load_layout_lights(
             Transform::from_xyz(50.0, 80.0, 50.0).looking_at(Vec3::ZERO, Vec3::Y),
             InGameEntity,
         ));
-        commands.spawn((
-            AmbientLight {
-                color: Color::WHITE,
-                brightness: 800.0,
-                ..default()
-            },
-            InGameEntity,
-        ));
+        commands.insert_resource(GlobalAmbientLight {
+            color: Color::WHITE,
+            brightness: 800.0,
+            ..default()
+        });
         info!("Layout: no environment data, using placeholder lighting");
     }
 }

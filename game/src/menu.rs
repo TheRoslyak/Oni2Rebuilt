@@ -7,7 +7,11 @@
  * layout / anim / entity picker lists.  InGameEntity is the scoped marker
  * component used to despawn everything when leaving InGame.
  */
-use bevy::input::mouse::AccumulatedMouseScroll;
+pub mod pause;
+pub mod controls;
+
+use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+use crate::player::sticks::{ProfileFile, StickSettings};
 use bevy::prelude::*;
 
 #[derive(States, Debug, Clone, PartialEq, Eq, Hash, Default)]
@@ -17,6 +21,9 @@ pub enum AppState {
     /// into game).  This is the polished player-facing menu; while
     /// it's still being wired up it's hidden behind `--ogmenu`.
     FrontEnd,
+    Title,
+    Controls,
+    Options,
     #[cfg_attr(feature = "intro_videos", default)]
     IntroVideo,
     /// Default startup state — the dev-friendly debug picker
@@ -30,11 +37,13 @@ pub enum AppState {
     SoundMenu,
     LoadingLayout,
     InGame,
+    Paused,
 }
 
 #[derive(Resource, Default)]
 pub struct MenuScrollState {
     pub layout: f32,
+    level_first: usize,
     pub anim: f32,
     pub entity: f32,
 }
@@ -127,7 +136,28 @@ struct MenuRoot;
 struct LayoutButton(String);
 
 #[derive(Component)]
+struct ControlsButton;
+
+#[derive(Component, Default)]
+struct LayoutCursor {
+    index: Option<usize>,
+    direction: i8,
+    next_step: f32,
+}
+
+
+#[derive(Component)]
 struct ScrollableList;
+
+const LEVEL_ROWS: usize = 7;
+
+#[derive(Component)]
+struct LevelWindow {
+    first: usize,
+    wheel: f32,
+    bright: Color,
+    normal: Color,
+}
 
 /// Marker for all entities spawned during InGame state. Cleaned up on exit.
 #[derive(Component, Clone)]
@@ -137,12 +167,13 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<MenuScrollState>()
+        app.add_plugins((pause::PausePlugin, controls::ControlsPlugin))
+            .init_resource::<MenuScrollState>()
             .init_resource::<LoadingProgress>()
             .add_systems(OnEnter(AppState::Menu), setup_menu)
             .add_systems(
                 Update,
-                (menu_interaction, scroll_list).run_if(in_state(AppState::Menu)),
+                (menu_interaction, controls_interaction, scroll_list, navigate_layouts, pause::highlight_levels).chain().run_if(in_state(AppState::Menu)),
             )
             .add_systems(OnExit(AppState::Menu), cleanup_menu)
             .add_systems(OnEnter(AppState::AnimMenu), setup_anim_menu)
@@ -182,7 +213,7 @@ impl Plugin for MenuPlugin {
             )
             .add_systems(OnExit(AppState::LoadingLayout), cleanup_loading_screen)
             .add_systems(Update, escape_to_menu.run_if(in_state(AppState::InGame)))
-            .add_systems(OnExit(AppState::InGame), cleanup_game);
+            .add_systems(OnExit(AppState::InGame), cleanup_game.run_if(pause::leaving_level));
     }
 }
 
@@ -504,11 +535,14 @@ pub fn scan_layouts() -> Vec<(String, String)> {
     with_desc
 }
 
-fn setup_menu(mut commands: Commands, scroll_state: Res<MenuScrollState>) {
+fn setup_menu(mut commands: Commands, scroll_state: Res<MenuScrollState>, profile: Res<ProfileFile>, mut images: ResMut<Assets<Image>>) {
     let layouts = scan_layouts();
 
     // Camera for menu UI rendering
     commands.spawn((Camera2d, MenuRoot));
+    if pause::level_select(&mut commands, &mut images, &layouts, scroll_state.level_first, profile.editor_available()) {
+        return;
+    }
 
     commands
         .spawn((
@@ -539,6 +573,20 @@ fn setup_menu(mut commands: Commands, scroll_state: Res<MenuScrollState>) {
                 },
             ));
 
+            if profile.editor_available() {
+                root.spawn((
+                    Button,
+                    ControlsButton,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        top: Val::Px(8.0), right: Val::Px(12.0),
+                        padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.2, 0.2, 0.25)),
+                )).with_child((Text::new("Controls (F1)"), TextFont { font_size: 16.0, ..default() }));
+            }
+
             // Scrollable list container
             root.spawn((
                 Node {
@@ -549,6 +597,7 @@ fn setup_menu(mut commands: Commands, scroll_state: Res<MenuScrollState>) {
                     ..default()
                 },
                 ScrollableList,
+                LayoutCursor::default(),
                 ScrollPosition(Vec2::new(0.0, scroll_state.layout.max(0.0))),
             ))
             .with_children(|list| {
@@ -580,39 +629,63 @@ fn setup_menu(mut commands: Commands, scroll_state: Res<MenuScrollState>) {
 }
 
 fn menu_interaction(
-    mut query: Query<(&Interaction, &LayoutButton, &mut BackgroundColor), Changed<Interaction>>,
+    mut query: Query<(Entity, &Interaction, &LayoutButton, &ChildOf, &mut BackgroundColor), Changed<Interaction>>,
+    mut lists: Query<(&Children, &mut LayoutCursor), With<LevelWindow>>,
     mut next_state: ResMut<NextState<AppState>>,
     mut commands: Commands,
 ) {
-    for (interaction, layout_btn, mut bg) in &mut query {
+    for (entity, interaction, layout_btn, parent, mut bg) in &mut query {
         match *interaction {
             Interaction::Pressed => {
                 commands.insert_resource(SelectedLayout(layout_btn.0.clone()));
                 next_state.set(AppState::LoadingLayout);
             }
             Interaction::Hovered => {
-                *bg = BackgroundColor(Color::srgb(0.35, 0.35, 0.4));
+                if let Ok((rows, mut cursor)) = lists.get_mut(parent.parent()) {
+                    cursor.index = rows.iter().position(|row| row == entity);
+                } else {
+                    *bg = BackgroundColor(Color::srgba(0.8, 0.46, 0.0, 0.16));
+                }
             }
             Interaction::None => {
-                *bg = BackgroundColor(Color::srgb(0.2, 0.2, 0.25));
+                *bg = BackgroundColor(Color::NONE);
             }
         }
     }
+}
+
+fn controls_interaction(
+    mut origin: ResMut<controls::Origin>,
+    mut next: ResMut<NextState<AppState>>,
+    buttons: Query<&Interaction, (With<ControlsButton>, Changed<Interaction>)>,
+) {
+    if buttons.iter().any(|i| *i == Interaction::Pressed) {
+        origin.open(AppState::Menu, &mut next);
+    }
+}
+
+fn scroll_offset(current: f32, delta: f32, unit: MouseScrollUnit, limit: f32) -> f32 {
+    let step = match unit {
+        MouseScrollUnit::Line => 30.0,
+        MouseScrollUnit::Pixel => 1.0,
+    };
+    (current.clamp(0.0, limit) - delta * step).clamp(0.0, limit)
+}
+
+fn list_limit(node: &ComputedNode) -> f32 {
+    (node.content_size().y - node.size().y).max(0.0) * node.inverse_scale_factor()
 }
 
 fn scroll_list(
     app_state: Res<State<AppState>>,
     mut scroll_state: ResMut<MenuScrollState>,
     scroll: Res<AccumulatedMouseScroll>,
-    mut query: Query<&mut ScrollPosition, With<ScrollableList>>,
+    mut query: Query<(&ComputedNode, &mut ScrollPosition), With<ScrollableList>>,
 ) {
-    if scroll.delta.y.abs() < f32::EPSILON {
-        return;
-    }
-    for mut pos in &mut query {
-        pos.y -= scroll.delta.y * 30.0;
-        pos.y = pos.y.max(0.0);
-
+    for (node, mut pos) in &mut query {
+        if node.size().y <= 0.0 { continue; }
+        let offset = scroll_offset(pos.y, scroll.delta.y, scroll.unit, list_limit(node));
+        if pos.y != offset { pos.y = offset; }
         match app_state.get() {
             AppState::Menu => scroll_state.layout = pos.y,
             AppState::AnimMenu => scroll_state.anim = pos.y,
@@ -622,21 +695,142 @@ fn scroll_list(
     }
 }
 
+fn navigate_layouts(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<&Gamepad>,
+    profile: Res<StickSettings>,
+    time: Res<Time>,
+    scroll: Res<AccumulatedMouseScroll>,
+    mut lists: Query<(&Children, &ComputedNode, &UiGlobalTransform, &mut LayoutCursor, &mut ScrollPosition, Option<&mut LevelWindow>)>,
+    rows: Query<(&LayoutButton, &ComputedNode, &UiGlobalTransform)>,
+    mut saved: ResMut<MenuScrollState>,
+    mut next_state: ResMut<NextState<AppState>>,
+) {
+    let Ok((items, node, transform, mut cursor, mut pos, mut page)) = lists.single_mut() else { return };
+    if items.is_empty() || node.size().y <= 0.0 { return; }
+    if scroll.delta.y != 0.0 {
+        cursor.index = None;
+        if let Some(page) = page.as_deref_mut() {
+            let row_height = node.size().y * node.inverse_scale_factor() / LEVEL_ROWS as f32;
+            page.wheel -= match scroll.unit {
+                MouseScrollUnit::Line => scroll.delta.y,
+                MouseScrollUnit::Pixel => scroll.delta.y / row_height,
+            };
+            let steps = page.wheel.trunc() as isize;
+            page.wheel -= steps as f32;
+            page.first = page.first.saturating_add_signed(steps).min(items.len().saturating_sub(LEVEL_ROWS));
+            saved.level_first = page.first;
+        }
+        return;
+    }
+    let pad = pads.iter().next();
+    let held = |key| pad.is_some_and(|p| p.pressed(profile.button(key)));
+    let stick_y = pad.map(|p| profile.left(p).y).unwrap_or_default();
+    let up = keys.pressed(KeyCode::ArrowUp) || held(GamepadButton::DPadUp) || stick_y > 0.55;
+    let down = keys.pressed(KeyCode::ArrowDown) || held(GamepadButton::DPadDown) || stick_y < -0.55;
+    let direction = down as i8 - up as i8;
+    let now = time.elapsed_secs();
+    let step = direction != 0 && (direction != cursor.direction || now >= cursor.next_step);
+    let confirm = keys.just_pressed(profile.key(KeyCode::Enter))
+        || pad.is_some_and(|p| p.just_pressed(profile.button(GamepadButton::South)));
+    if step { cursor.next_step = now + if direction != cursor.direction { 0.35 } else { 0.12 }; }
+    cursor.direction = direction;
+    if !step && !confirm { return; }
+    let top = transform.translation.y - node.size().y * 0.5;
+    let bottom = top + node.size().y;
+    let index = match cursor.index {
+        Some(i) if step => i.saturating_add_signed(direction as isize).min(items.len() - 1),
+        Some(i) => i,
+        None if page.is_some() => page.as_ref().unwrap().first,
+        None => items.iter().position(|id| rows.get(id).is_ok_and(|(_, _, t)| t.translation.y >= top))
+            .unwrap_or(items.len() - 1),
+    };
+    let Ok((layout, row, location)) = rows.get(items[index]) else { return };
+    cursor.index = Some(index);
+    if let Some(mut page) = page {
+        page.first = page.first.clamp(index.saturating_sub(LEVEL_ROWS - 1), index);
+        saved.level_first = page.first;
+    } else {
+        let row_top = location.translation.y - row.size().y * 0.5;
+        let row_bottom = row_top + row.size().y;
+        let shift = (row_top - top).min(0.0) + (row_bottom - bottom).max(0.0);
+        pos.y = (pos.y + shift * node.inverse_scale_factor()).clamp(0.0, list_limit(node));
+        saved.layout = pos.y;
+    }
+    if confirm {
+        commands.insert_resource(SelectedLayout(layout.0.clone()));
+        next_state.set(AppState::LoadingLayout);
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    #[test]
+    fn controller_alone_selects_a_layout() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<StickSettings>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<MenuScrollState>()
+            .init_resource::<NextState<AppState>>()
+            .add_systems(Update, navigate_layouts);
+        let list = app.world_mut().spawn((
+            ComputedNode { size: Vec2::splat(100.0), ..default() },
+            UiGlobalTransform::default(), LayoutCursor::default(), ScrollPosition::default(),
+        )).id();
+        for (i, name) in ["First", "Second"].into_iter().enumerate() {
+            app.world_mut().spawn((ChildOf(list), LayoutButton(name.into()),
+                ComputedNode { size: Vec2::splat(20.0), ..default() },
+                UiGlobalTransform::from_translation(Vec2::Y * 20.0 * i as f32)));
+        }
+        let mut pad = Gamepad::default();
+        pad.digital_mut().press(GamepadButton::DPadDown);
+        let pad_id = app.world_mut().spawn(pad).id();
+        app.update();
+        app.world_mut().get_mut::<Gamepad>(pad_id).unwrap().digital_mut().release(GamepadButton::DPadDown);
+        app.update();
+        let mut pad = app.world_mut().get_mut::<Gamepad>(pad_id).unwrap();
+        pad.digital_mut().press(GamepadButton::DPadDown);
+        pad.digital_mut().press(GamepadButton::South);
+        app.update();
+        assert_eq!(app.world().resource::<SelectedLayout>().0, "Second");
+    }
+
+    #[test]
+    fn wheel_reverses_immediately_after_reaching_either_end() {
+        let bottom = scroll_offset(0.0, -120.0, MouseScrollUnit::Line, 240.0);
+        assert_eq!(bottom, 240.0);
+        assert_eq!(scroll_offset(bottom, 1.0, MouseScrollUnit::Line, 240.0), 210.0);
+        assert_eq!(scroll_offset(5000.0, 8.0, MouseScrollUnit::Pixel, 240.0), 232.0);
+        let top = scroll_offset(bottom, 600.0, MouseScrollUnit::Pixel, 240.0);
+        assert_eq!(scroll_offset(top, -3.0, MouseScrollUnit::Pixel, 240.0), 3.0);
+    }
+}
+
 fn escape_to_menu(
+    pads: Query<&Gamepad>,
+    profile: Res<StickSettings>,
     mut commands: Commands,
     keyboard: Res<ButtonInput<KeyCode>>,
     mut next_state: ResMut<NextState<AppState>>,
     test_anim_mode: Option<Res<crate::oni2_loader::TestAnimMode>>,
     test_entity_mode: Option<Res<crate::oni2_loader::TestEntityMode>>,
+    selected: Option<Res<SelectedLayout>>,
     ogmenu_mode: Option<Res<OgMenuMode>>,
 ) {
-    if keyboard.just_pressed(KeyCode::Escape) {
+    if keyboard.just_pressed(profile.key(KeyCode::Escape)) || pads.iter().next().is_some_and(|p| p.just_pressed(profile.button(GamepadButton::Start))) {
         if test_anim_mode.is_some() {
             commands.remove_resource::<crate::oni2_loader::TestAnimMode>();
             next_state.set(AppState::AnimMenu);
         } else if test_entity_mode.is_some() {
             commands.remove_resource::<crate::oni2_loader::TestEntityMode>();
             next_state.set(AppState::EntityMenu);
+        } else if selected.is_some() {
+            commands.insert_resource(pause::PageMode::Pause);
+            next_state.set(AppState::Paused);
         } else if ogmenu_mode.is_some() {
             // User opted into the new frontend via `--ogmenu` —
             // return them there.
@@ -651,6 +845,8 @@ fn escape_to_menu(
 }
 
 fn cleanup_game(mut commands: Commands, query: Query<Entity, With<InGameEntity>>) {
+    commands.insert_resource(GlobalAmbientLight::default());
+    commands.remove_resource::<crate::oni2_loader::LayoutFogSettings>();
     for entity in &query {
         commands.entity(entity).try_despawn();
     }

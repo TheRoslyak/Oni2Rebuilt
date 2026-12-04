@@ -18,19 +18,31 @@ pub fn follow_camera_system(
     // For now we'll hardcode generic constants like the previous implementation
     keyboard: Res<ButtonInput<KeyCode>>,
     velocity_query: Query<&avian3d::prelude::LinearVelocity>,
+    gamepads: Query<&Gamepad>,
+    sticks: Res<crate::player::sticks::StickSettings>,
 ) {
     let dt = time.delta_secs();
 
     for (controller, mut channel) in &mut camera_query {
         if controller.active_mode != ActiveCameraMode::GameNavigation
-            && controller.active_mode != ActiveCameraMode::GameTargeting
+            && controller.active_mode != ActiveCameraMode::GameFighting
         {
             continue;
         }
 
         // --- Manual arrow key overrides ---
-        let mut manual_yaw = 0.0;
+        let stick = gamepads.iter().next().map(|pad| sticks.right(pad)).unwrap_or_default();
+        if controller.active_mode == ActiveCameraMode::GameFighting {
+            if stick != Vec2::ZERO {
+                let yaw = -stick.x * sticks.camera_speed * 3.0 * dt;
+                channel.desired_azimuth = channel.current_azimuth + yaw;
+                channel.current_azimuth += yaw;
+                channel.desired_incline = (channel.desired_incline - stick.y * sticks.camera_speed * 1.8 * dt).clamp(-0.5, 1.5);
+            }
+            continue;
+        }
         let manual_turn_speed = 3.0;
+        let mut manual_yaw = -stick.x * sticks.camera_speed * manual_turn_speed * dt;
 
         if keyboard.pressed(KeyCode::ArrowLeft) {
             manual_yaw += manual_turn_speed * dt;
@@ -40,6 +52,7 @@ pub fn follow_camera_system(
         }
 
         let manual_pitch_speed = 5.0;
+        channel.desired_incline -= stick.y * sticks.camera_speed * 1.8 * dt;
         if keyboard.pressed(KeyCode::ArrowUp) {
             channel.desired_incline += manual_pitch_speed * dt;
         }
@@ -50,7 +63,7 @@ pub fn follow_camera_system(
 
         // Auto-recover towards package defaults over time unless manually overridden
         let is_pitch_overridden =
-            keyboard.pressed(KeyCode::ArrowUp) || keyboard.pressed(KeyCode::ArrowDown);
+            stick.y != 0.0 || keyboard.pressed(KeyCode::ArrowUp) || keyboard.pressed(KeyCode::ArrowDown);
         if !is_pitch_overridden {
             let mut interp = 0.0;
             if let Ok(vel) = velocity_query.get(channel.focus_actor) {
@@ -77,7 +90,7 @@ pub fn follow_camera_system(
         if manual_yaw != 0.0 {
             channel.desired_azimuth += manual_yaw;
             channel.current_azimuth += manual_yaw; // Instantly apply manual override linearly
-        } else if channel.is_moving {
+        } else if channel.is_moving && sticks.auto_follow {
             // Zone-based auto-follow camera logic
 
             // We evaluate focusing differences

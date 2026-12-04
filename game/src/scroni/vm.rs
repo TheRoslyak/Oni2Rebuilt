@@ -260,6 +260,7 @@ pub fn resolve_behavior_wait(
 #[deny(dead_code)]
 #[derive(Debug, Clone)]
 pub enum SysRequest {
+    SetHud(bool),
     SetFullScreenColor {
         color: Vec3,
         duration: f32,
@@ -348,7 +349,8 @@ pub enum SysRequest {
         level: Option<i32>,
         save_point: i32,
     },
-    DrawText(String),
+    DrawText(String, Option<[f32; 2]>, Option<[u8; 4]>),
+    TextColor([u8; 4]),
     At(f32, f32),
     MakeFx {
         script_entity: Entity,
@@ -532,6 +534,7 @@ pub struct AudioPitchRamp {
 
 #[derive(Event, Debug, Clone)]
 pub enum ScrOniSysEvent {
+    SetHud(bool),
     SetFullScreenColor {
         color: Vec3,
         duration: f32,
@@ -590,7 +593,8 @@ pub enum ScrOniSysEvent {
         level: Option<i32>,
         save_point: i32,
     },
-    DrawText(String),
+    DrawText(String, Option<[f32; 2]>, Option<[u8; 4]>),
+    TextColor([u8; 4]),
     At(f32, f32),
     MakeFx {
         script_entity: Entity,
@@ -865,7 +869,7 @@ pub struct ScroniContext<'a, 'w_e, 's_e, 'w_t, 's_t> {
     pub hitched_entities: &'a std::collections::HashSet<Entity>,
     /// Currently-playing ambient sound handles, for
     /// `ambientsoundstatus(handle)` (kPlaying when present, else kStopped).
-    pub active_ambient_handles: &'a std::collections::HashSet<i32>,
+    pub active_ambient_handles: &'a mut std::collections::HashSet<i32>,
 }
 
 impl<'a, 'w_e, 's_e, 'w_t, 's_t> ScroniContext<'a, 'w_e, 's_e, 'w_t, 's_t> {
@@ -2258,7 +2262,11 @@ impl ScriptExec {
                             }
                         }
 
-                        let handle = rand::random::<i32>().abs();
+                        // Mission scripts use 100 as the invalid channel and test
+                        // handle < 100 before stopping a loop. Reserve immediately
+                        // so two sounds requested in one VM tick cannot share it.
+                        let Some(handle) = (0..crate::rbaudio::MAX_AMBIENTS as i32)
+                            .find(|h|ctx.active_ambient_handles.insert(*h)) else { return Value::Int(-1); };
                         self.sys_requests
                             .push(SysRequest::PlayAmbientSound(handle, n, v, p, vr, pr));
                         Value::Int(handle)
@@ -2685,7 +2693,7 @@ pub fn scroni_tick_system(
     // Set of ambient handles currently playing — answers
     // `ambientsoundstatus(handle)`.  We don't track an ambient "paused"
     // state in the port, so present = kPlaying, absent = kStopped.
-    let active_ambient_handles: std::collections::HashSet<i32> =
+    let mut active_ambient_handles: std::collections::HashSet<i32> =
         actor_fx.active_ambients.iter().map(|a| a.handle).collect();
     drop(_build_status_span);
 
@@ -2827,7 +2835,7 @@ pub fn scroni_tick_system(
             get_actor_health: Some(get_health_ref),
             get_ui_item_value: Some(get_ui_item_value_ref),
             hitched_entities: &hitched_entities,
-            active_ambient_handles: &active_ambient_handles,
+            active_ambient_handles: &mut active_ambient_handles,
         };
         script.exec.tick(now, delta_time, &mut ctx);
 
@@ -3218,8 +3226,11 @@ pub fn scroni_tick_system(
                 SysRequest::ControlHead { actor, task } => {
                     commands.trigger(ScrOniSysEvent::ControlHead { actor, task });
                 }
-                SysRequest::DrawText(text) => {
-                    commands.trigger(ScrOniSysEvent::DrawText(text));
+                SysRequest::TextColor(color) => {
+                    commands.trigger(ScrOniSysEvent::TextColor(color));
+                }
+                SysRequest::DrawText(text, position, color) => {
+                    commands.trigger(ScrOniSysEvent::DrawText(text, position, color));
                 }
                 SysRequest::MakeFx {
                     script_entity,
@@ -3284,6 +3295,7 @@ pub fn scroni_tick_system(
                 SysRequest::FollowActor { actor, target } => {
                     commands.trigger(ScrOniSysEvent::FollowActor { actor, target });
                 }
+                SysRequest::SetHud(visible) => { commands.trigger(ScrOniSysEvent::SetHud(visible)); }
                 SysRequest::SetFullScreenColor { color, duration } => {
                     commands.trigger(ScrOniSysEvent::SetFullScreenColor { color, duration });
                 }
@@ -3689,6 +3701,7 @@ pub fn update_screen_fade_system(
 pub struct ScroniTextState {
     pub current_x: f32,
     pub current_y: f32,
+    pub color: Option<[u8; 4]>,
 }
 
 #[derive(Component)]
@@ -4000,7 +4013,7 @@ end
         let (all_entities, triggers) = state.get(&world);
         let actor_statuses = std::collections::HashMap::new();
         let hitched_entities = std::collections::HashSet::new();
-        let active_ambient_handles = std::collections::HashSet::new();
+        let mut active_ambient_handles = std::collections::HashSet::new();
         let mut ctx = ScroniContext {
             all_entities: &all_entities,
             triggers: &triggers,
@@ -4015,7 +4028,7 @@ end
             get_actor_health: None,
             get_ui_item_value: None,
             hitched_entities: &hitched_entities,
-            active_ambient_handles: &active_ambient_handles,
+            active_ambient_handles: &mut active_ambient_handles,
         };
 
         // Initially we should have no child threads

@@ -80,6 +80,21 @@ const TRAIL_PUSH_HZ: f32 = 30.0;
 const TRAIL_PUSH_INTERVAL: f32 = 1.0 / TRAIL_PUSH_HZ;
 
 impl LaserTrail {
+    fn sample_motion(&mut self, pos: Vec3, dt: f32) {
+        let previous = self.path[self.head];
+        self.push_accum += dt;
+        while self.push_accum >= TRAIL_PUSH_INTERVAL {
+            self.push_accum -= TRAIL_PUSH_INTERVAL;
+            let fraction = (1.0 - self.push_accum / dt).clamp(0.0, 1.0);
+            self.path[self.head] = previous.lerp(pos, fraction);
+            self.head = (self.head + 1) % self.path.len();
+            if self.head == self.tail {
+                self.tail = (self.tail + 1) % self.path.len();
+            }
+        }
+        self.path[self.head] = pos;
+    }
+
     pub fn count(&self) -> usize {
         if self.head >= self.tail {
             self.head - self.tail
@@ -122,16 +137,12 @@ pub fn spawn_laser(
     at: Vec3,
     name_hint: &str,
 ) -> Entity {
-    // Ribbon: empty mesh now, rebuilt each frame.  Start with a bright
-    // opaque emissive material (no texture, no alpha blend) so we can
-    // see whether the GEOMETRY is getting to the screen.  Tail texture +
-    // additive blend can be layered back on once we confirm visibility.
+    // fxLaserType::DrawAll modulates the authored beam textures with white.
+    // LightColor belongs to the point light, not to the sprite vertices.
     let ribbon_mesh = meshes.add(empty_ribbon_mesh());
     let ribbon_mat = materials.add(StandardMaterial {
-        base_color: Color::from(ld.light_color.to_linear() * 8.0),
+        base_color: Color::WHITE,
         base_color_texture: ld.tail_texture_handle.clone(),
-        // Emissive is ignored when unlit: true, so we bake the HDR multiplier into base_color
-        emissive: (ld.light_color.to_linear() * 8.0).into(),
         alpha_mode: AlphaMode::Add,
         unlit: true,
         cull_mode: None,
@@ -142,9 +153,8 @@ pub fn spawn_laser(
     // Head sprite: unit quad, scaled via Transform to 0.5*Width*HeadScale.
     let head_quad = meshes.add(Rectangle::new(1.0, 1.0));
     let head_mat = materials.add(StandardMaterial {
-        base_color: Color::from(ld.light_color.to_linear() * 3.0),
+        base_color: Color::WHITE,
         base_color_texture: ld.head_texture_handle.clone(),
-        emissive: (ld.light_color.to_linear() * 3.0).into(),
         alpha_mode: AlphaMode::Add,
         unlit: true,
         cull_mode: None,
@@ -156,7 +166,7 @@ pub fn spawn_laser(
         .spawn((
             Name::new(format!("Laser: {}", name_hint)),
             LaserTrail {
-                path: vec![Vec3::ZERO; ld.length.max(2)],
+                path: vec![at; ld.length.max(2)],
                 head: 0,
                 tail: 0,
                 starting: true,
@@ -279,23 +289,7 @@ fn laser_trail_update(
                 // other frame; at 30fps every frame; at 120fps every
                 // fourth frame.  Net: Length samples always span
                 // Length × (1/30) seconds of world time.
-                trail.push_accum += dt;
-                let mut pushes = 0;
-                while trail.push_accum >= TRAIL_PUSH_INTERVAL && pushes < trail.path.len() {
-                    trail.push_accum -= TRAIL_PUSH_INTERVAL;
-                    let n = trail.path.len();
-                    trail.head = (trail.head + 1) % n;
-                    if trail.head == trail.tail {
-                        trail.tail = (trail.tail + 1) % n;
-                    }
-                    pushes += 1;
-                }
-                // Always write the most-recent pos into the current
-                // head slot — the interpolated "front of the beam"
-                // tracks the projectile every render frame even
-                // between discrete pushes.
-                let h = trail.head;
-                trail.path[h] = pos;
+                trail.sample_motion(pos, dt);
             }
             // Move the trail entity's root transform to the source — keeps
             // the child LaserHead near the action (and gives the frustum
@@ -420,8 +414,8 @@ fn laser_ribbon_rebuild(
                 normals.push([0.0, 1.0, 0.0]);
                 uvs.push([0.0, t]);
                 uvs.push([1.0, t]);
-                colors.push([2.0, 2.0, 2.0, alpha]);
-                colors.push([2.0, 2.0, 2.0, alpha]);
+                colors.push([1.0, 1.0, 1.0, alpha]);
+                colors.push([1.0, 1.0, 1.0, alpha]);
 
                 if k > 0 {
                     // Stitch to previous pair with two triangles.
@@ -522,26 +516,6 @@ fn laser_head_billboard(
             let (_, cam_rot, _) = cam_tf.to_scale_rotation_translation();
             tf.rotation = cam_rot;
             tf.scale = Vec3::splat(trail.width * trail.head_scale);
-
-            // --- Debug print requested by user ---
-            let cam_euler = cam_rot.to_euler(EulerRot::YXZ);
-            let head_euler = tf.rotation.to_euler(EulerRot::YXZ);
-
-            // Just use a simple static to rate limit or only print on change
-            static mut LAST_PRINT: (f32, f32) = (0.0, 0.0);
-            unsafe {
-                let diff_cam = (cam_euler.0 - LAST_PRINT.0).abs();
-                let diff_head = (head_euler.0 - LAST_PRINT.1).abs();
-                if diff_cam > 0.1 || diff_head > 0.1 {
-                    println!(
-                        "LASER DEBUG | Cam Yaw: {:.1}°, Head Yaw: {:.1}°",
-                        cam_euler.0.to_degrees(),
-                        head_euler.0.to_degrees()
-                    );
-                    LAST_PRINT = (cam_euler.0, head_euler.0);
-                }
-            }
-            // -------------------------------------
         }
     }
 }
@@ -573,6 +547,38 @@ fn laser_light_animate(
             if light.intensity < 0.1 {
                 light.intensity = 0.0;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn slow_frames_fill_every_trail_sample_between_muzzle_and_tip() {
+        let start = Vec3::new(95.0, 12.0, 75.0);
+        let mut trail = LaserTrail {
+            path: vec![Vec3::ZERO; 16],
+            head: 1,
+            tail: 0,
+            starting: false,
+            controlled: true,
+            width: 1.0,
+            head_scale: 1.0,
+            light_max: 32.0,
+            source: None,
+            push_accum: 0.0,
+        };
+        trail.path[0] = start;
+        trail.path[1] = start;
+        let end = start + Vec3::X * 4.5;
+        trail.sample_motion(end, 0.1);
+        assert!(trail.count() >= 3);
+        assert_eq!(trail.path[trail.head], end);
+        for sample in &trail.path[..=trail.head] {
+            assert_eq!(sample.y, start.y);
+            assert_eq!(sample.z, start.z);
+            assert!((start.x..=end.x).contains(&sample.x));
         }
     }
 }

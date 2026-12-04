@@ -533,6 +533,28 @@ pub fn creature_movement_anim_system(
         let forward_speed = vel_xz.dot(forward);
         let right_speed = vel_xz.dot(-right);
 
+        use crate::oni2_loader::animation::AnimId;
+        let playing = |alias| anim_state.current_anim_id == Some(AnimId::new(alias));
+        let transitioning = playing("ANIMNAV_START_CROUCH") || playing("ANIMNAV_STOP_CROUCH");
+        if transitioning && anim_state.current_time < (anim_state.anim.num_frames as f32 - 1.0).max(0.0) {
+            anim_state.gait_blend_active = false;
+            continue;
+        }
+        if ap_opt.is_some_and(|ap| ap.is_crouching()) {
+            let alias = if vel_xz.length_squared() < 0.1 {
+                "ANIMNAV_STAND_CROUCH"
+            } else if right_speed.abs() > forward_speed.abs() {
+                if right_speed > 0.0 { "ANIMNAV_RIGHT_CROUCH" } else { "ANIMNAV_LEFT_CROUCH" }
+            } else if forward_speed < 0.0 {
+                "ANIMNAV_WALK_CROUCH"
+            } else {
+                "ANIMNAV_BACK_CROUCH"
+            };
+            if !playing(alias) { library.play(alias, &mut anim_state); }
+            anim_state.looping = true;
+            anim_state.gait_blend_active = false;
+            continue;
+        }
         if let Some(loco) = loco_opt {
             let mut throttle_fwd = -forward_speed / MAX_RUN_SPEED;
             let mut throttle_right = -right_speed / MAX_RUN_SPEED;

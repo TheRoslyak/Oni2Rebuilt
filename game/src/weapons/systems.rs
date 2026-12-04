@@ -21,7 +21,7 @@ use crate::fx_system::SpawnFx;
 use crate::projectile_system::SpawnProjectileEvent;
 
 use super::components::{
-    AimTarget, Aimer, AmmoRegistry, LaunchCursor, TrigHoldMode, Weapon, weapon_flags,
+    AimTarget, Aimer, AmmoRegistry, HoldType, LaunchCursor, TrigHoldMode, Weapon, weapon_flags,
 };
 use super::events::{
     AddAmmoMessage, AimMessage, FireWeaponMessage, ReloadMessage, SetOpModeMessage,
@@ -47,9 +47,12 @@ fn muzzle_world_transform(
     muzzle_offset: Vec3,
     muzzle_eulers: Vec3,
 ) -> (Vec3, Vec3) {
-    let world_pos = parent_pos + parent_rot * muzzle_offset;
+    // Weapon meshes are imported with X and Z reversed. Apply that basis
+    // to the authored socket position and forward vector as well.
+    use crate::oni2_loader::utils::space::to_bevy_space_pos;
+    let world_pos = parent_pos + parent_rot * to_bevy_space_pos(muzzle_offset);
     let local_dir = dir_from_eulers(Vec3::NEG_Z, muzzle_eulers);
-    let world_dir = (parent_rot * local_dir).normalize_or_zero();
+    let world_dir = (parent_rot * to_bevy_space_pos(local_dir)).normalize_or_zero();
     (world_pos, world_dir)
 }
 
@@ -230,7 +233,7 @@ pub fn fire_weapon_system(
             continue;
         }
 
-        w.set_flag(weapon_flags::TRIGGER_PULLED);
+        if !msg.single_shot { w.set_flag(weapon_flags::TRIGGER_PULLED); }
         w.clear_flag(weapon_flags::TRIGGER_RELEASED_AFTER_FIRING);
 
         if w.is_firing() {
@@ -418,12 +421,13 @@ pub fn weapon_attachment_system(
     mut weapon_query: Query<(Entity, &Weapon, &mut Transform, Option<&ChildOf>)>,
     wielder_query: Query<(
         Option<&crate::animator::components::ActionPlayer>,
+        Option<&crate::inventory::components::Inventory>,
         Option<&crate::inventory::components::ActorWeaponMounts>,
         Option<&crate::oni2_loader::animation::Oni2AnimState>,
     )>,
 ) {
     for (weapon_entity, weapon, mut weapon_tf, current_parent) in &mut weapon_query {
-        let Ok((action_player, mounts, anim_state)) = wielder_query.get(weapon.owner) else {
+        let Ok((action_player, inventory, mounts, anim_state)) = wielder_query.get(weapon.owner) else {
             continue;
         };
 
@@ -431,28 +435,35 @@ pub fn weapon_attachment_system(
             .map(|ap| ap.weapon_state)
             .unwrap_or(crate::animator::components::WeaponState::Drawn);
 
-        let is_drawn = weapon_state == crate::animator::components::WeaponState::Drawn;
+        let is_drawn = weapon_state == crate::animator::components::WeaponState::Drawn
+            && inventory.is_none_or(|inv| inv.current_weapon_entity() == Some(weapon_entity));
 
-        let mut bone_idx = 11;
+        let Some(anim_state) = anim_state else { continue };
+        let mut bone_idx = None;
         let mut grip_offset = weapon.ty.grip_offset;
         let mut grip_rot = weapon.ty.grip_rot;
 
         if let Some(mounts) = mounts {
+            let hold = match weapon.hold_type() {
+                HoldType::Pistol => "pistol",
+                HoldType::Rifle => "rifle",
+                HoldType::Pipe => "pipe",
+                HoldType::Invalid => "",
+            };
             if let Some((out_mount, away_mount)) = mounts.mounts.get(&weapon.ty.name.to_lowercase())
-            {
+                .or_else(|| mounts.mounts.get(hold)) {
                 let mount = if is_drawn { out_mount } else { away_mount };
-                bone_idx = mount.parent_bone;
+                bone_idx = Some(mount.parent_bone);
                 // Always take the mount's Bevy-space values when present.
                 // (Quat::IDENTITY is a valid "no rotation" case and we
                 // shouldn't fall back from it to weapon-type defaults.)
                 grip_offset = mount.offset;
                 grip_rot = mount.rot;
-            } else if !is_drawn {
-                bone_idx = 0;
             }
         }
 
-        let Some(anim_state) = anim_state else {
+        let fallback_name = if is_drawn { "wrist_r" } else { "spine_03" };
+        let Some(bone_idx) = bone_idx.or_else(|| anim_state.skeleton.names.iter().position(|name| name.eq_ignore_ascii_case(fallback_name))) else {
             continue;
         };
         let Some(&joint_entity) = anim_state.joint_entities.get(bone_idx) else {
@@ -496,6 +507,7 @@ pub fn weapon_attachment_system(
 ///   4. When the cycle completes, re-latch `chamber_time` (+ `auto_fire_delay`
 ///      if auto-firing) and decide whether to stop firing or loop.
 pub fn weapon_update_system(
+    players: Query<Option<&crate::combat::components::ReticleComponent>, With<crate::player::components::Player>>,
     mut query: Query<(Entity, &mut Weapon, &GlobalTransform)>,
     global_transforms: Query<&GlobalTransform>,
     target_comps: Query<&crate::combat::components::TargetComponent>,
@@ -551,6 +563,8 @@ pub fn weapon_update_system(
         if !weapon.has_flag(weapon_flags::IS_FIRING) {
             continue;
         }
+
+        if now < weapon.fire_time { continue; }
 
         // --- 2. Charge state selection ----------------------------------------
         let trigger_held = weapon.has_flag(weapon_flags::TRIGGER_PULLED);
@@ -636,11 +650,21 @@ pub fn weapon_update_system(
                 proj.muzzle_eulers,
             );
 
-            // Since spine IK is not fully implemented yet, blending with the crosshair aim
-            // direction causes bullets to shoot sideways out of the barrel if the player
-            // aims up or down. Locking the firing direction to the muzzle's world orientation
-            // ensures bullets always visually fire straight out of the gun.
-            let aim_blend = muzzle_dir_local;
+            // The authored forward pistol shot is level. The wrist can still be
+            // raised on its firing frame while the port lacks arm aiming IK.
+            let aim_blend = match (weapon.hold_type(), players.get(weapon.owner)) {
+                (HoldType::Pistol, Ok(Some(reticle))) if reticle.is_active => {
+                    if reticle.target_locked_on.is_some() && let Some(direction) = (reticle.target_point - muzzle_pos).try_normalize() { direction } else {
+                    let rotation = Quat::from_rotation_y(reticle.current_azimuth)
+                        * Quat::from_rotation_x(reticle.current_incline);
+                    rotation * Vec3::NEG_Z
+                    }
+                }
+                (HoldType::Pistol, Ok(_)) => global_transforms.get(weapon.owner).ok()
+                    .and_then(|owner| owner.back().as_vec3().with_y(0.0).try_normalize())
+                    .unwrap_or(muzzle_dir_local),
+                _ => muzzle_dir_local,
+            };
 
             // Apply shooter inaccuracy.  accX/accY are independent random angles in
             // [-inaccuracy, +inaccuracy] (radians).  accX rotates the
@@ -704,8 +728,10 @@ pub fn weapon_update_system(
             if fx.delay > elapsed {
                 continue;
             }
-            let fx_pos = weapon_pos + weapon_rot * fx.offset;
+            let fx_pos = weapon_pos + weapon_rot * crate::oni2_loader::utils::space::to_bevy_space_pos(fx.offset);
             commands.trigger(SpawnFx {
+                blast_front: None,
+                rotation: Quat::IDENTITY,
                 name: fx.fx_name.clone(),
                 at: Some(fx_pos),
                 parent: Some(weapon_entity),
@@ -720,12 +746,12 @@ pub fn weapon_update_system(
         let all_effects_done =
             weapon.cursor.effects_spawned.len() == state_ref_clone.firing_fx.len();
         if all_projectiles_done && all_effects_done {
-            let (chamber, auto_delay, mode_auto) = weapon
+            let (chamber, auto_delay, repeats) = weapon
                 .firing_mode()
-                .map(|m| (m.chamber_time, m.auto_fire_delay, m.auto_fire()))
+                .map(|m| (m.chamber_time, m.auto_fire_delay, m.auto_fire() || m.can_charge()))
                 .unwrap_or((0.2, 0.0, false));
 
-            weapon.fire_time = now + chamber + if mode_auto { auto_delay } else { 0.0 };
+            weapon.fire_time = now + chamber + if repeats && trigger_held { auto_delay } else { 0.0 };
 
             let should_continue = match weapon
                 .firing_mode()

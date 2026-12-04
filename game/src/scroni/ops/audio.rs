@@ -94,10 +94,12 @@ pub fn exec(ctx: &mut OpsCtx, stmt: &Stmt) -> bool {
                 let first_as_str = ctx.eval_string(&args[0]);
                 let first_is_all = first_as_str.eq_ignore_ascii_case("all");
                 if action.eq_ignore_ascii_case("stop") && first_is_all {
+                    ctx.ctx.active_ambient_handles.clear();
                     ctx.sys_request(SysRequest::AmbientSoundStopAll);
                     info!("VM: AmbientSound all Stop");
                 } else if action.eq_ignore_ascii_case("stop") {
                     let handle = ctx.eval_int(&args[0]);
+                    ctx.ctx.active_ambient_handles.remove(&handle);
                     ctx.sys_request(SysRequest::AmbientSoundStop(handle));
                     info!("VM: AmbientSound Stop {}", handle);
                 } else {

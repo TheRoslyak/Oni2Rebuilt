@@ -29,6 +29,8 @@ pub struct FireWeaponMessage {
     /// If true, the aim direction is ignored and each projectile uses its
     /// own muzzle orientation (e.g. shotgun spread, multi-shot salvo).
     pub multi_dir: bool,
+    /// A fire marker in an attack animation requests exactly one launch.
+    pub single_shot: bool,
 }
 
 #[derive(Message, Clone)]

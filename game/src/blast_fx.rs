@@ -46,6 +46,13 @@ pub struct BlastFxAssets {
 /// from AGE → Bevy at parse-egress).  `spawn_origin` is the world-space
 /// anchor; final translation each tick =
 /// `spawn_origin + lerp(path[i], path[i+1], frac)`.
+#[derive(Clone, Copy, Debug)]
+pub struct BlastFront {
+    pub start: Vec3,
+    pub travel: Vec3,
+    pub duration: f32,
+}
+
 #[derive(Component, Clone)]
 pub struct BlastFireFx {
     pub path: Vec<Vec3>,
@@ -135,6 +142,8 @@ pub fn load_blast_fx_assets(
 pub fn spawn_blast_fire(
     commands: &mut Commands,
     def: &BlastFireDef,
+    front: Option<BlastFront>,
+    orientation: Quat,
     position: Vec3,
     parent: Option<Entity>,
     assets: &BlastFxAssets,
@@ -146,28 +155,35 @@ pub fn spawn_blast_fire(
     // the parent is already handled by the existing entity coord-
     // conversion convention, but blast spawns aren't entities — they
     // sit in raw Bevy space.  Apply yaw directly.
-    let rotation = Quat::from_euler(
+    let rotation = orientation * Quat::from_euler(
         EulerRot::YXZ,
         def.rotation.y,
         def.rotation.x,
         def.rotation.z,
     );
-    let scale = def.scale;
+    // DrawAll skips a scale component when the authored value is zero.
+    let axis_scale = |v: f32| if v == 0.0 { 1.0 } else { v };
+    let scale = Vec3::new(axis_scale(def.scale.x), axis_scale(def.scale.y), axis_scale(def.scale.z));
 
     // Convert the AGE path points (X/Z negation for left→right handed)
     // at parse-egress time so downstream consumers only see Bevy space.
     // See [[feedback_convert_at_boundary]] — coord conversion belongs at
     // the boundary, not scattered through the runtime.
-    let bevy_path: Vec<Vec3> = def
+    let mut bevy_path: Vec<Vec3> = def
         .path
         .iter()
-        .map(|p| Vec3::new(-p.x, p.y, -p.z))
+        .map(|p| rotation * Vec3::new(-p.x, p.y, -p.z))
         .collect();
 
     // Initial translation = spawn position + path[0] so the geometry
     // appears at the first spline control point right away rather than
     // popping after one frame of update.  `update_blast_fire_system`
     // re-derives translation each tick from `spawn_origin + lerp(...)`.
+    let mut speed = def.speed;
+    if let Some(front) = front {
+        bevy_path = vec![front.start, front.start + front.travel];
+        speed = front.travel.length() / front.duration;
+    }
     let initial_offset = bevy_path.first().copied().unwrap_or(Vec3::ZERO);
 
     // Start-fade duration; legacy default = 1.0s (`fxBlastFireType`
@@ -218,7 +234,7 @@ pub fn spawn_blast_fire(
             BlastFireFx {
                 path: bevy_path,
                 spawn_origin: position,
-                speed: def.speed,
+                speed,
                 birth_fraction: 0.0,
                 start_fade,
                 end_fade,
@@ -554,19 +570,18 @@ pub fn update_blast_flash_system(
     }
 }
 
-/// Bump the screen flash to full whenever a new `BlastFireFx` enters
-/// the world.  `Added<BlastFireFx>` is the spawn-edge filter — fires
-/// exactly once per blast instance, regardless of who called
-/// `spawn_blast_fire` or whether multiple blasts collide on the same
-/// tick.  Multiple flashes the same frame just re-saturate
-/// `intensity` (clamped at 1.0).
+/// Brighten the view as the visible front reaches the camera.
 pub fn trigger_blast_flash_on_spawn_system(
-    spawned: Query<(), Added<BlastFireFx>>,
+    waves: Query<(&Transform, &BlastFireFx)>,
+    camera: Query<&GlobalTransform, With<Camera3d>>,
     mut flash: ResMut<BlastScreenFlash>,
 ) {
-    if spawned.iter().next().is_some() {
-        flash.intensity = 1.0;
-        // 0.5s linear fade matches the legacy `StartFade` default.
-        flash.fade_per_sec = 2.0;
+    let Ok(camera) = camera.single() else { return };
+    for (transform, wave) in &waves {
+        if wave.stopping { continue; }
+        let distance = transform.translation.distance(camera.translation());
+        let proximity = (1.0 - distance / 13.0).clamp(0.0, 1.0);
+        flash.intensity = flash.intensity.max(proximity * proximity * 0.45);
     }
+    flash.fade_per_sec = 2.0;
 }
