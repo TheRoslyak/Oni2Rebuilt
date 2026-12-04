@@ -1,5 +1,15 @@
 # Oni2Rebuilt
 
+## Windows x64 · Запуск готовой сборки
+
+**Для запуска нужны ZIP со сборкой и игровые данные из PS2-образа прототипа Oni 2 (Angel Studios).** Если у вас уже есть три файла ниже, повторно извлекать их из образа не нужно.
+
+1. Скачайте и полностью распакуйте [ZIP для Windows x64](https://github.com/TheRoslyak/Oni2Rebuilt/releases/download/native-preview-42360c1/Oni2Rebuilt-Windows-x64-42360c1.zip).
+2. Откройте образ Oni 2 в 7-Zip. Извлеките `RB.DAT`, `STREAMS.DAT` и `BANKS.DAT` и положите все три файла в папку `GameData` внутри распакованной сборки.
+3. Запустите `Play.cmd` рядом с папкой `GameData`. После извлечения файлов монтировать образ не требуется.
+
+**English:** The Windows ZIP requires game data from the *Oni 2* PS2 prototype disc image. Extract the ZIP, copy `RB.DAT`, `STREAMS.DAT` and `BANKS.DAT` from the image into `GameData`, then run `Play.cmd`. If you already have the three files, you can use them directly.
+
 `Oni2Rebuilt` is a Rust workspace that gathers the three crates needed to work on
 this reverse engineered Oni 2 prototype:
 
